@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { publicationTestEnv as env, installPublicationTestSchema } from "../support/publication-schema";
 beforeAll(installPublicationTestSchema);
 import { publishProductBatch, readPublishedProduct } from "../../server/services/public-render-publication";
-import { listDuePublicationPaths, readScopedRenderRevision } from "../../server/services/public-render-scope-revision";
+import { listDuePublicationPaths, readScopedRenderRevision, scanPublicationChanges } from "../../server/services/public-render-scope-revision";
 
 const origin = "https://dealsrky.com";
 const path = (n: number) => "/deals/P" + String(n).padStart(9, "0");
@@ -55,7 +55,9 @@ describe("publication-first static product documents (native D1/R2)", () => {
     expect(await readPublishedProduct({...input,version:"qa-publication-v2",request:req(1)})).toBeUndefined();
     expect(await readPublishedProduct({...input,request:new Request("https://example.invalid"+path(1),{headers:{accept:"text/html"}})})).toBeUndefined();
     expect((await input.bucket.list()).objects).toHaveLength(100);
-    await expect(input.db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path(101)).run()).rejects.toThrow("Publication prototype enrollment limit");
+    await input.db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path(101)).run();
+    expect((await input.db.prepare("SELECT COUNT(*) AS n FROM public_render_publication").first<{n:number}>())?.n).toBe(101);
+    await input.db.prepare("DELETE FROM public_render_publication WHERE path=?").bind(path(101)).run();
     const result=await publishProductBatch({...input,render});
     expect(result).toEqual({checked:0,generated:0,unchanged:0,hidden:0,failed:0});
     expect(renders).toHaveLength(100);
@@ -83,6 +85,7 @@ describe("publication-first static product documents (native D1/R2)", () => {
     const before=await readScopedRenderRevision(db,req(1));
     await db.prepare("UPDATE products SET title='Changed title' WHERE id=99102").run();
     expect(await readScopedRenderRevision(db,req(1))).not.toBe(before);
+    await scanPublicationChanges(db,input.version,Date.now());
     const due = await listDuePublicationPaths(db,input.version,Date.now(),8);
     expect(due.map(x=>x.path).sort()).toEqual([path(1),path(2)]);
     expect(await readPublishedProduct({...input,request:req(1)})).toBeUndefined();

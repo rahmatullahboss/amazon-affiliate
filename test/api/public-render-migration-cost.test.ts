@@ -38,7 +38,7 @@ describe("publication migration native cost", () => {
     console.log("PUBLICATION_IDLE_D1_COST "+JSON.stringify({enrolled:100,countRowsRead:idleCount.meta.rows_read,dueRowsRead:idleDue.meta.rows_read,totalRowsRead:idleRead,rowsWritten:idleDue.meta.rows_written}));
     // Remove only the prototype's own triggers for the synthetic baseline.
     const triggers=await db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND (name LIKE 'public_render_scope_%' OR name LIKE 'public_render_publication_%') ORDER BY name").all<{name:string}>();
-    expect(triggers.results.length).toBe(16);
+    expect(triggers.results.length).toBe(15);
     for(const {name} of triggers.results){
       expect(name).toMatch(/^public_render_(scope|publication)_[a-z_]+$/);
       await db.prepare('DROP TRIGGER "'+name+'"').run();

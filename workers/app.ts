@@ -4,6 +4,7 @@ import type { Bindings } from "../server/utils/types";
 // the complete declared application binding contract for typed handler calls.
 type PublicationBindings = {
   PUBLIC_RENDER_PUBLICATION?: string;
+  PUBLICATION_CATALOG_SYNC?: string;
   PUBLICATION_SNAPSHOTS?: R2Bucket;
   PUBLICATION_VERSION?: { id: string };
 };
@@ -277,15 +278,17 @@ export default {
     return response;
   },
   async scheduled(event, env, ctx) {
-    if (event.cron === "*/5 * * * *") {
+    if (event.cron === "*/5 * * * *" || event.cron === "* * * * *") {
       const publication = publicationConfig(env);
       if (publication) {
-        const { publishProductBatch } = await import("../server/services/public-render-publication");
-        const result = await publishProductBatch({
+        const { runPublicationTick } = await import("../server/services/public-render-publication");
+        const options: PublicationBindings = env;
+        const result = await runPublicationTick({
           ...publication,
+          autoEnroll: options.PUBLICATION_CATALOG_SYNC === "on",
           render: request => requestHandler(request, { cloudflare: { env, ctx, publicRenderFill: true } }),
         });
-        console.log("[PUBLICATION_RENDER]", JSON.stringify(result));
+        console.log("[PUBLICATION_RENDER]", JSON.stringify(result ?? { skipped: "lease-held" }));
       }
       return;
     }

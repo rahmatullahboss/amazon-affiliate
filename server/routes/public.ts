@@ -70,20 +70,21 @@ router.get("/products", async (c) => {
   const limit = Math.min(50, Math.max(1, parseInt(c.req.query("limit") || "12")));
   const offset = (page - 1) * limit;
 
-  const { results } = await c.env.DB.prepare(`
-    SELECT 
-      id, asin, title, image_url, category, 
-      price, original_price, rating, description 
-    FROM products 
-    WHERE is_active = 1 AND status = 'active' AND is_adult = 0
-    ORDER BY created_at DESC
-    LIMIT ? OFFSET ?
-  `).bind(limit, offset).all();
-
-  // Get total count
-  const countResult = await c.env.DB.prepare(
-    "SELECT COUNT(*) as total FROM products WHERE is_active = 1 AND status = 'active' AND is_adult = 0"
-  ).first<{ total: number }>();
+  const [pageResult, countRows] = await c.env.DB.batch([
+    c.env.DB.prepare(`
+      SELECT id, asin, title, image_url, category,
+        price, original_price, rating, description
+      FROM products
+      WHERE is_active = 1 AND status = 'active' AND is_adult = 0
+      ORDER BY created_at DESC
+      LIMIT ? OFFSET ?
+    `).bind(limit, offset),
+    c.env.DB.prepare(
+      "SELECT COUNT(*) as total FROM products WHERE is_active = 1 AND status = 'active' AND is_adult = 0"
+    ),
+  ]);
+  const results = pageResult.results;
+  const countResult = (countRows as D1Result<{total:number}>).results[0];
 
   return c.json({
     data: results,

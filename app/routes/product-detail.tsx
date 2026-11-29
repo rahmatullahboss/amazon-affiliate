@@ -79,19 +79,54 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
   const env = context.cloudflare.env;
   const asin = params.asin;
 
-  const { results: productMatches } = await env.DB
-    .prepare(
-      `
-        SELECT id, asin, title, image_url, category, marketplace, review_content, product_images
-        FROM products
-        WHERE asin = ? AND is_active = 1 AND status = 'active' AND is_adult = 0
-        ORDER BY created_at DESC, id DESC
-      `
-    )
-    .bind(asin)
-    .all<ProductRow>();
-
   const requestedMarketplace = new URL(request.url).searchParams.get("market")?.toUpperCase();
+  // Batch the two dependent reads in one D1 round trip. SQL selects the same
+  // market variant as the loader; both related branches retain their indexed
+  // ordering/limit. LIMIT 0 prevents scanning the unused branch.
+  // ECMAScript trim whitespace, not SQLite's default ASCII-space-only trim.
+  const [matchesResult, relatedResult] = await env.DB.batch<ProductRow | RelatedProductRow>([
+    env.DB.prepare(`
+      SELECT id, asin, title, image_url, category, marketplace, review_content, product_images
+      FROM products
+      WHERE asin = ? AND is_active = 1 AND status = 'active' AND is_adult = 0
+      ORDER BY created_at DESC, id DESC
+    `).bind(asin),
+    env.DB.prepare(`
+      WITH selected AS MATERIALIZED (
+        SELECT category
+        FROM products
+        WHERE asin = ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
+        ORDER BY CASE WHEN marketplace COLLATE BINARY = ?2 THEN 0 ELSE 1 END,
+                 created_at DESC, id DESC
+        LIMIT 1
+      ),
+      choice AS MATERIALIZED (
+        SELECT category,
+          COALESCE(trim(category, char(9,10,11,12,13,32,160,5760,
+            8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
+            8232,8233,8239,8287,12288,65279)) <> '', 0) AS has_category
+        FROM selected
+      )
+      SELECT * FROM (
+        SELECT id, asin, title, image_url, category, marketplace
+        FROM products
+        WHERE category = (SELECT category FROM choice)
+          AND asin != ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
+        ORDER BY created_at DESC
+        LIMIT CASE WHEN (SELECT has_category FROM choice) = 1 THEN 12 ELSE 0 END
+      )
+      UNION ALL
+      SELECT * FROM (
+        SELECT id, asin, title, image_url, category, marketplace
+        FROM products
+        WHERE asin != ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
+        ORDER BY created_at DESC
+        LIMIT CASE WHEN (SELECT has_category FROM choice) = 0 THEN 12 ELSE 0 END
+      )
+    `).bind(asin, requestedMarketplace ?? null),
+  ]);
+  const productMatches = matchesResult.results as ProductRow[];
+  const related = relatedResult.results as RelatedProductRow[];
   const product = productMatches.find((p) => p.marketplace === requestedMarketplace) ??
     productMatches[0] ?? null;
 
@@ -106,29 +141,6 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
         .filter((item): item is string => item !== null && item.length > 0)
     )
   ).sort((left, right) => left.localeCompare(right));
-
-  const relatedQuery =
-    product.category && product.category.trim().length > 0
-      ? env.DB.prepare(
-          `
-            SELECT id, asin, title, image_url, category, marketplace
-            FROM products
-            WHERE category = ? AND asin != ? AND is_active = 1 AND status = 'active' AND is_adult = 0
-            ORDER BY created_at DESC
-            LIMIT 12
-          `
-        ).bind(product.category, asin)
-      : env.DB.prepare(
-          `
-            SELECT id, asin, title, image_url, category, marketplace
-            FROM products
-            WHERE asin != ? AND is_active = 1 AND status = 'active' AND is_adult = 0
-            ORDER BY created_at DESC
-            LIMIT 12
-          `
-        ).bind(asin);
-
-  const { results: related } = await relatedQuery.all<RelatedProductRow>();
 
   const affiliateLinks = await getPublicProductAffiliateHrefs(
     env.DB, [...productMatches, ...(related ?? [])]

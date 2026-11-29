@@ -1,16 +1,27 @@
 // Disposable, loopback-only built Worker acceptance and CPU experiment.
 // No production traffic, database access, or cloud provisioning.
-import {mkdtempSync,rmSync} from "node:fs";
+import {mkdtempSync,rmSync,readFileSync} from "node:fs";
 import {join} from "node:path";
 import {spawn,spawnSync} from "node:child_process";
 import {createRequire} from "node:module";
 const require=createRequire(join(process.cwd(),"package.json"));
-if(!process.cwd().endsWith("/.worktrees/dealsrky-publication-first-20261127"))throw Error("Wrong local workspace");
-const root=mkdtempSync("/tmp/dealsrky-publication-qa-"),persist=join(root,"state");
-const env={...process.env,CI:"1",NODE_OPTIONS:"--require="+join(process.cwd(),"test/support/loopback-network.cjs")};
-const useProfiler=process.argv.includes("--profile");
+// Keep this test reusable on exact-source worktrees. Verify the deliberately
+// synthetic local-only config before even creating temporary state.
+const distribution=process.argv.includes("--distribution");
+const useProfiler=process.argv.includes("--profile")||distribution;
 const assetSdk=process.argv.includes("--asset-sdk");
 const config=assetSdk?"test/support/wrangler.publication-browser-qa.json":"test/support/wrangler.publication-cron-qa.json";
+const qaConfig=JSON.parse(readFileSync(config,"utf8"));
+if(qaConfig.name!=="dealsrky-publication-local-cron-qa" ||
+   qaConfig.vars?.ENVIRONMENT!=="test" ||
+   qaConfig.vars?.PUBLIC_APP_URL!=="http://127.0.0.1:5177" ||
+   qaConfig.d1_databases?.length!==1 ||
+   qaConfig.d1_databases[0].database_id!=="00000000-0000-4000-8000-000000000071" ||
+   qaConfig.r2_buckets?.some(bucket=>!bucket.bucket_name.startsWith("local-qa-"))) {
+  throw Error("Refusing non-synthetic publication QA config");
+}
+const root=mkdtempSync("/tmp/dealsrky-publication-qa-"),persist=join(root,"state");
+const env={...process.env,CI:"1",NODE_OPTIONS:"--require="+join(process.cwd(),"test/support/loopback-network.cjs")};
 const port=5177,inspector=9238,base="http://127.0.0.1:"+port;
 const paths=Array.from({length:100},(_,i)=>"/deals/P"+String(i+1).padStart(9,"0"));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -47,7 +58,7 @@ try{
  run(["wrangler","d1","migrations","apply","dealsrky-db","--local","--persist-to",persist]);
  // Explicit local-only admission of the held pilot schema. Ordinary production
  // migrations must never see these two files until separate release approval.
- for(const file of ["0034_public_render_scope_revision.sql","0035_public_render_publication.sql"]){
+ for(const file of ["0034_public_render_scope_revision.sql","0035_public_render_publication.sql","0037_public_render_scalable_queue.sql","0038_public_render_scan_checkpoint.sql"]){
   run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--file","pilot/publication/migrations/"+file]);
  }
  run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--file","test/support/catalog-browser-fixture.sql"]);
@@ -78,20 +89,26 @@ try{
  for(let i=0;i<5;i++){const doc=await get(paths[0]);qa(doc.status===200&&!doc.hit,"no request-time write")}
  const contracts=new Map();
  async function sample(label,expectHit){
-  await call("Profiler.start");const begin=performance.now();
+  if(!distribution)await call("Profiler.start");const begin=performance.now();
   let totalBytes=0,hits=0;
+  const requestCpu=[];
   for(const path of paths){
+   if(distribution)await call("Profiler.start");
    const doc=await get(path);
+   if(distribution)requestCpu.push(active((await call("Profiler.stop")).profile));
    qa(doc.status===200&&doc.hit===expectHit,label+" "+path);
    if(expectHit){qa(contracts.get(path)===contract(doc),"SSR contract parity "+path);qa(doc.headers.get("cache-control")?.includes("no-store"),"fresh visibility guard");}
    else contracts.set(path,contract(doc));
    if(doc.hit)hits++;totalBytes+=Buffer.byteLength(doc.body);
   }
-  const {profile}=await call("Profiler.stop");
-  const row={phase:label,requests:paths.length,hits,meanSampledCpuMs:profile?active(profile)/paths.length:null,meanHtmlBytes:totalBytes/paths.length,elapsedMs:Math.round(performance.now()-begin)};
+  const profile=distribution?null:(await call("Profiler.stop")).profile;
+  const sorted=requestCpu.slice().sort((a,b)=>a-b);
+  const quantile=q=>sorted[Math.ceil(sorted.length*q)-1];
+  const row={phase:label,requests:paths.length,hits,meanSampledCpuMs:distribution?requestCpu.reduce((a,b)=>a+b,0)/paths.length:profile?active(profile)/paths.length:null,...(distribution?{p50SampledCpuMs:quantile(.5),p95SampledCpuMs:quantile(.95),maxSampledCpuMs:sorted.at(-1),under10:requestCpu.filter(ms=>ms<10).length}:{}),meanHtmlBytes:totalBytes/paths.length,elapsedMs:Math.round(performance.now()-begin)};
   console.log(JSON.stringify(row));return row;
  }
  const ssr=await sample("ordinary-SSR-before-publication",false);
+ if(distribution)await sample("ordinary-SSR-repeat",false);
  const marker=()=>[...logs.matchAll(/\[PUBLICATION_RENDER\]\s+(\{[^\n]+\})/g)];
  let generated=0,unchanged=0;
  await call("Profiler.start");const began=performance.now();
@@ -110,6 +127,7 @@ try{
  qa(generated===100,"100 documents generated");
  console.log(JSON.stringify({phase:"scheduled-publication",batches:13,generated,unchanged,meanSampledCpuMs:profile?active(profile)/100:null,elapsedMs:Math.round(performance.now()-began)}));
  const hit=await sample("publication-hit-100-unique",true);
+ if(distribution)await sample("publication-hit-repeat",true);
  // Measure the unchanged steady-state scheduler, not just document serving.
  await call("Profiler.start");
  const idleBatches=5;
