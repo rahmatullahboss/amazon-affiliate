@@ -1,0 +1,236 @@
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ACCOUNT_TAG = process.env.CLOUDFLARE_ACCOUNT_ID || "474078d5f990169d7dadf4e1df83214a";
+const SCRIPT_NAME = process.env.CLOUDFLARE_WORKER_NAME || "dealsrky-bridge";
+const ENDPOINT = "https://api.cloudflare.com/client/v4/accounts/" + ACCOUNT_TAG + "/workers/observability/telemetry/query";
+
+export function requestBodyBytes(request) {
+  const value = request?.headers?.["content-length"] ??
+    request?.headers?.["Content-Length"] ??
+    request?.contentLength ??
+    request?.bodySize;
+  if (value === undefined || value === null || value === "") return null;
+  const bytes = Number(value);
+  return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null;
+}
+
+export function classifyProductPublicationEligibility(path, method, headers) {
+  if (!headers || typeof headers !== "object") return ["headers-unavailable"];
+  let url;
+  try {
+    url = new URL(path, "https://dealsrky.com");
+  } catch {
+    return ["invalid-url"];
+  }
+  const reasons = [];
+  if (String(method ?? "").toUpperCase() !== "GET") reasons.push("method");
+  if (!/^\/deals\/[A-Z0-9]{10}$/.test(url.pathname)) reasons.push("path");
+  if (url.search && !/^\?market=(US|CA|UK|DE|IT|FR|ES)$/.test(url.search)) reasons.push("query");
+  const normalized = new Map(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), String(value)]));
+  const accept = normalized.get("accept");
+  if (accept && !accept.split(",").some((range) => {
+    const [mediaType, ...parameters] = range.split(";");
+    const qualityParameter = parameters.find((parameter) => /^q\s*=/i.test(parameter.trim()));
+    const quality = qualityParameter ? Number(qualityParameter.split("=", 2)[1]?.trim()) : 1;
+    if (!(quality > 0)) return false;
+    const normalizedType = mediaType.trim().toLowerCase();
+    return normalizedType === "text/html" || normalizedType === "text/*" || normalizedType === "*/*";
+  })) reasons.push("accept");
+  for (const name of [
+    "cookie", "authorization", "cf-access-jwt-assertion", "range",
+    "if-none-match", "if-modified-since", "if-match",
+    "if-unmodified-since", "if-range", "pragma",
+  ]) {
+    if (normalized.has(name)) reasons.push(name);
+  }
+  const destination = normalized.get("sec-fetch-dest");
+  if (destination && destination !== "document") reasons.push("fetch-dest");
+  if (/no-cache|no-store|max-age\s*=\s*0/i.test(normalized.get("cache-control") ?? "")) {
+    reasons.push("cache-control");
+  }
+  return reasons.length ? reasons : ["eligible"];
+}
+
+export function classifyProductionRoute(path, eventType = "fetch") {
+  if (eventType === "scheduled") return "scheduled";
+  let pathname = "";
+  try {
+    pathname = new URL(path, "https://dealsrky.com").pathname;
+  } catch {
+    return "other";
+  }
+  if (pathname === "/") return "home";
+  if (pathname.startsWith("/deals/")) return "product";
+  if (pathname === "/deals") return "deals";
+  if (pathname.startsWith("/collections/")) return "collection";
+  if (pathname.startsWith("/blog/")) return "article";
+  if (pathname === "/blog") return "blog";
+  if (pathname === "/robots.txt" || pathname === "/sitemap.xml") return "crawler-metadata";
+  if (pathname.startsWith("/assets/")) return "asset";
+  if (pathname.startsWith("/admin")) return "admin";
+  if (pathname.startsWith("/portal")) return "portal";
+  if (pathname === "/api/webhooks/sheet-row-sync") return "sheet-row-webhook";
+  if (pathname === "/api/public/categories") return "public-read-categories";
+  if (pathname === "/api/public/social-links") return "public-read-social-links";
+  if (pathname === "/api/public/products") return "public-read-products";
+  if (pathname === "/api/public/products/featured") return "public-read-featured";
+  if (pathname.startsWith("/api/public/products/category/")) return "public-read-category";
+  if (pathname.startsWith("/api/public/")) return "public-read-other";
+  if (pathname.startsWith("/api/")) return "api-other";
+  return "other";
+}
+
+function percentile(sorted, fraction) {
+  if (!sorted.length) return 0;
+  return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)];
+}
+
+async function main() {
+  const from = Date.parse(process.argv[2]);
+  const to = Date.parse(process.argv[3]);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 6 * 60 * 60 * 1000) {
+    throw new Error("Expected a valid UTC FROM and TO window of six hours or less");
+  }
+  const token = process.env.CLOUDFLARE_API_TOKEN;
+  if (!token) throw new Error("CLOUDFLARE_API_TOKEN is required; no credential is printed");
+
+  let calls = 0;
+  let truncated = 0;
+  let rows = 0;
+  const groups = new Map();
+
+  async function collect(start, end) {
+    if (++calls > 48) throw new Error("Bounded query budget exceeded");
+    const body = {
+      queryId: "dealsrky-production-route-cohort",
+      timeframe: { from: start, to: end },
+      view: "events",
+      parameters: {
+        filters: [
+          { key: "$workers.scriptName", operation: "eq", type: "string", value: SCRIPT_NAME },
+          { key: "$workers.cpuTimeMs", operation: "exists", type: "number" },
+        ],
+        limit: 100,
+      },
+      ignoreSeries: true,
+    };
+    const response = await fetch(ENDPOINT, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+    const payload = await response.json();
+    if (!response.ok || payload.success === false) {
+      throw new Error("Cloudflare route telemetry failed with HTTP " + response.status);
+    }
+    const events = payload.result?.events?.events ?? [];
+    if (events.length >= 50 && end - start > 60000) {
+      const midpoint = Math.floor((start + end) / 2);
+      await collect(start, midpoint);
+      await collect(midpoint + 1, end);
+      return;
+    }
+    if (events.length >= 50) truncated += 1;
+
+    for (const event of events) {
+      const worker = event.$workers ?? {};
+      const cpuMs = worker.cpuTimeMs;
+      if (!Number.isFinite(cpuMs)) continue;
+      const request = worker.event?.request ?? {};
+      const rawPath = request.path ?? request.url ?? event.$metadata?.requestUrl ?? "";
+      if (String(rawPath).includes("__cpuqa") ||
+          String(request.headers?.["user-agent"] ?? "").includes("DealsRkyReleaseQA")) continue;
+      const route = classifyProductionRoute(rawPath, worker.eventType);
+      const version = worker.scriptVersion?.id ?? "unknown";
+      const key = version + " " + route;
+      const group = groups.get(key) ?? {
+        version,
+        route,
+        values: [],
+        errors: 0,
+        methods: new Map(),
+        bodyBytes: [],
+        publicationEligibility: new Map(),
+      };
+      group.values.push(cpuMs);
+      const method = String(request.method ?? "unknown").toUpperCase();
+      group.methods.set(method, (group.methods.get(method) ?? 0) + 1);
+      if (route === "product") {
+        for (const reason of classifyProductPublicationEligibility(rawPath, method, request.headers)) {
+          group.publicationEligibility.set(reason, (group.publicationEligibility.get(reason) ?? 0) + 1);
+        }
+      }
+      const bodyBytes = requestBodyBytes(request);
+      if (bodyBytes !== null) group.bodyBytes.push(bodyBytes);
+      if (worker.outcome && worker.outcome !== "ok") group.errors += 1;
+      groups.set(key, group);
+      rows += 1;
+    }
+  }
+
+  await collect(from, to);
+  const results = [...groups.values()].map((group) => {
+    const values = group.values.sort((left, right) => left - right);
+    const totalCpuMs = values.reduce((total, value) => total + value, 0);
+    const bodyBytes = group.bodyBytes.sort((left, right) => left - right);
+    return {
+      version: group.version,
+      route: group.route,
+      requests: values.length,
+      totalCpuMs,
+      meanCpuMs: Number((totalCpuMs / values.length).toFixed(3)),
+      p50Ms: Number(((values[Math.floor((values.length - 1) / 2)] + values[Math.ceil((values.length - 1) / 2)]) / 2).toFixed(3)),
+      p95Ms: Number(percentile(values, 0.95).toFixed(3)),
+      maxMs: Number(values.at(-1).toFixed(3)),
+      methods: Object.fromEntries([...group.methods.entries()].sort(([left], [right]) => left.localeCompare(right))),
+      publicationEligibility: group.route === "product"
+        ? Object.fromEntries([...group.publicationEligibility.entries()].sort(([left], [right]) => left.localeCompare(right)))
+        : undefined,
+      bodyBytes: bodyBytes.length ? {
+        count: bodyBytes.length,
+        min: bodyBytes[0],
+        p50: percentile(bodyBytes, 0.5),
+        max: bodyBytes.at(-1),
+      } : null,
+      errors: group.errors,
+    };
+  }).sort((left, right) => right.totalCpuMs - left.totalCpuMs);
+  const totalCpuMs = results.reduce((total, group) => total + group.totalCpuMs, 0);
+  const hotspots = new Map();
+  for (const result of results) {
+    const route = hotspots.get(result.route) ?? { route: result.route, requests: 0, totalCpuMs: 0, errors: 0 };
+    route.requests += result.requests;
+    route.totalCpuMs += result.totalCpuMs;
+    route.errors += result.errors;
+    hotspots.set(result.route, route);
+  }
+  const routeSummary = [...hotspots.values()].map((route) => ({
+    ...route,
+    meanCpuMs: Number((route.totalCpuMs / route.requests).toFixed(3)),
+    cpuShare: Number((totalCpuMs ? route.totalCpuMs / totalCpuMs : 0).toFixed(4)),
+  })).sort((left, right) => right.totalCpuMs - left.totalCpuMs);
+
+  console.log(JSON.stringify({
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+    scriptName: SCRIPT_NAME,
+    calls,
+    truncated,
+    rows,
+    totalCpuMs,
+    hotspots: routeSummary,
+    results,
+  }));
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : "Cloudflare route telemetry failed");
+    process.exitCode = 1;
+  });
+}

@@ -11,10 +11,11 @@ describe("publication operation budget",()=>{
     await db.prepare("INSERT INTO products(id,asin,title,image_url,marketplace,category,status,is_active,is_adult) VALUES(290001,'V000000001','Fixture','/favicon.svg','US','Operation QA','active',1,0)").run();
     const paths=[path,...markets.map(m=>path+"?market="+m)];
     await db.batch(paths.map(p=>db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(p)));
-    let revisionReads=0,heads=0,renders=0;
+    let revisionReads=0,receiptWrites=0,heads=0,renders=0;
     const measuredDb=new Proxy(db,{get(target,key){
       if(key==="prepare")return (sql:string)=>{
-        if(sql.includes("FROM selected CROSS JOIN public_render_publication"))revisionReads++;
+        if(sql.includes("FROM public_render_publication e CROSS JOIN products selected"))revisionReads++;
+        if(sql.includes("UPDATE public_render_publication\n    SET last_checked_at"))receiptWrites++;
         return target.prepare(sql);
       };
       const value=Reflect.get(target,key);
@@ -30,20 +31,20 @@ describe("publication operation budget",()=>{
       return new Response(url.pathname+url.search,{headers:{"content-type":"text/html"}});
     }};
     expect((await publishProductBatch(input)).generated).toBe(8);
-    expect(revisionReads).toBe(16);expect(heads).toBe(0);expect(renders).toBe(8);
+    expect(revisionReads).toBe(8);expect(receiptWrites).toBe(8);expect(heads).toBe(0);expect(renders).toBe(8);
     revisionReads=0;
     for(const p of paths){
       expect(await (await readPublishedProduct({...input,request:new Request(origin+p,{headers:{accept:"text/html"}})}))?.text()).toBe(p);
     }
     expect(revisionReads).toBe(8);
     await db.prepare("UPDATE public_render_publication SET next_check_at=0").run();
-    revisionReads=0;heads=0;
+    revisionReads=0;receiptWrites=0;heads=0;
     expect((await publishProductBatch(input)).unchanged).toBe(8);
-    expect(revisionReads).toBe(8);expect(heads).toBe(8);expect(renders).toBe(8);
+    expect(revisionReads).toBe(0);expect(receiptWrites).toBe(8);expect(heads).toBe(8);expect(renders).toBe(8);
     await db.prepare("UPDATE products SET title='changed' WHERE id=290001").run();
-    revisionReads=0;heads=0;
+    revisionReads=0;receiptWrites=0;heads=0;
     expect((await publishProductBatch(input)).generated).toBe(8);
-    expect(revisionReads).toBe(16);expect(heads).toBe(0);
-    console.log("PUBLICATION_OPERATION_BUDGET "+JSON.stringify({paths:8,newRevisionReadsPerGeneration:2,newHeadPerGeneration:0,newRevisionReadsPerUnchanged:1,headPerUnchanged:1,revisionReadsPerHit:1}));
+    expect(revisionReads).toBe(8);expect(receiptWrites).toBe(8);expect(heads).toBe(0);
+    console.log("PUBLICATION_OPERATION_BUDGET "+JSON.stringify({paths:8,newRevisionReadsPerGeneration:1,newHeadPerGeneration:0,newRevisionReadsPerUnchanged:0,headPerUnchanged:1,atomicReceiptPerChecked:1,revisionReadsPerHit:1}));
   });
 });

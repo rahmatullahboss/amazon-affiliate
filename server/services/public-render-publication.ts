@@ -1,5 +1,5 @@
 import { createPublicRenderKey, isPublicProductRenderEligible } from "./public-product-render-cache";
-import { listDuePublicationPaths, readPublicationState, readScopedRenderRevision, scanPublicationChanges } from "./public-render-scope-revision";
+import { advancePublicationReceipt, listDuePublicationPaths, readPublicationState, readScopedRenderRevision, scanPublicationChanges } from "./public-render-scope-revision";
 import { syncPublicationCatalogBatch, withPublicationLease } from "./public-render-catalog";
 import { createRenderSnapshotStore, readVerifiedDurableSnapshot } from "./public-render-snapshot-store";
 
@@ -58,15 +58,15 @@ export async function publishProductBatch(input: PublicationInput & {
     // Leave unstarted rows due when the scheduled callback budget expires.
     if(input.deadline!==undefined&&Date.now()>=input.deadline)break;
     result.checked++;
+    let outcome:"generated"|"unchanged"|"hidden"|"failed"="failed";
     let delay = RETRY_MS;
-    let finalRevision:string|undefined;
     try {
-      if (!validPath(path)) { result.failed++; continue; }
+      if (!validPath(path)) { outcome="failed"; continue; }
       const request = requestFor(input.origin, path);
       // The bounded due query already read the primary database revision.
       // Never promote it without the post-render/post-storage checks below.
-      if (current_revision === "hidden") { result.hidden++; delay = RECONCILE_MS; continue; }
-      if (!/^(?:0|[a-f0-9]{32})(?:-(?:0|[a-f0-9]{32})){2}$/.test(current_revision)) { result.failed++; continue; }
+      if (current_revision === "hidden") { outcome="hidden"; delay = RECONCILE_MS; continue; }
+      if (!/^(?:0|[a-f0-9]{32})(?:-(?:0|[a-f0-9]{32})){2}$/.test(current_revision)) { outcome="failed"; continue; }
       const revision = current_revision;
       const key = createPublicRenderKey(request, input.version, revision);
       // Refresh before expiry so the reconciliation interval cannot
@@ -74,7 +74,7 @@ export async function publishProductBatch(input: PublicationInput & {
       // First generation or changed revision cannot reuse the prior receipt.
       if (checked_version===input.version && checked_revision===revision &&
           await store.has(key, RECONCILE_MS + 15 * 60 * 1000)) {
-        result.unchanged++;
+        outcome="unchanged";
         delay = RECONCILE_MS;
         continue;
       }
@@ -83,32 +83,37 @@ export async function publishProductBatch(input: PublicationInput & {
           !/^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "") ||
           ["set-cookie", "vary", "location"].some(name => response.headers.has(name))) {
         await response.body?.cancel();
-        result.failed++;
+        outcome="failed";
         continue;
       }
       if (await readScopedRenderRevision(input.db, request) !== revision) {
         await response.body.cancel();
-        result.failed++;
+        outcome="failed";
         continue;
       }
-      if (!await store.put(key, response)) { result.failed++; continue; }
-      // A concurrent mutation cannot be promoted as a current snapshot.
-      finalRevision=(await readScopedRenderRevision(input.db,request))??"hidden";
-      if (finalRevision !== revision) { result.failed++; continue; }
-      result.generated++;
+      if (!await store.put(key, response)) { outcome="failed"; continue; }
+      // The atomic post-storage revision/receipt check in finally decides
+      // whether this completed R2 write can be counted as published.
+      outcome="generated";
       delay = RECONCILE_MS;
     } catch {
-      result.failed++;
+      outcome="failed";
     } finally {
       // A concurrent mutation remains due because the persisted revision
       // is the one selected before generation, never a newer revision.
       // Enrollment CAS also protects remove/re-enroll races.
-      const current = finalRevision ?? (validPath(path) ? (await readScopedRenderRevision(input.db,requestFor(input.origin,path)) ?? "hidden") : "invalid");
-      if (current === current_revision) {
-        const checked = Date.now();
-        await input.db.prepare("UPDATE public_render_publication SET last_checked_at=?,next_check_at=?,checked_version=?,checked_revision=? WHERE path=? AND dirty_token=?")
-          .bind(checked, checked + delay, input.version, current_revision, path, dirty_token).run();
+      try {
+        const checked=Date.now();
+        if(!validPath(path)||!await advancePublicationReceipt(input.db,{
+          path,dirtyToken:dirty_token,revision:current_revision,version:input.version,
+          checked,nextCheckAt:checked+delay
+        }))outcome="failed";
+      } catch {
+        // A transient D1 failure must leave this row due, not abort the rest
+        // of the bounded batch or pretend that its queue receipt was saved.
+        outcome="failed";
       }
+      result[outcome]++;
     }
   }
   return result;

@@ -24,6 +24,25 @@ const html = (body: string) => new Response(body, {headers: {"content-type":"tex
 const common = () => ({ db: env.DB, bucket: env.PUBLICATION_SNAPSHOTS, origin, version: "qa-publication-v1" });
 
 describe("publication-first static product documents (native D1/R2)", () => {
+  it("serves published HTML when Accept is absent or wildcard but bypasses explicit non-HTML negotiation", async () => {
+    await fixture(1);
+    const input=common();
+    const render=async()=>html("Document");
+    expect((await publishProductBatch({...input,render})).generated).toBe(1);
+
+    const absent=await readPublishedProduct({...input,request:new Request(origin+path(1))});
+    expect(absent?.headers.get("X-Publication-Render")).toBe("HIT");
+    expect(await absent?.text()).toBe("Document");
+
+    const wildcard=await readPublishedProduct({...input,request:new Request(origin+path(1),{headers:{accept:"*/*"}})});
+    expect(wildcard?.headers.get("X-Publication-Render")).toBe("HIT");
+
+    const mixedCase=await readPublishedProduct({...input,request:new Request(origin+path(1),{headers:{accept:"TEXT/HTML; q = 0.5"}})});
+    expect(mixedCase?.headers.get("X-Publication-Render")).toBe("HIT");
+
+    expect(await readPublishedProduct({...input,request:new Request(origin+path(1),{headers:{accept:"application/json"}})})).toBeUndefined();
+  });
+
   it("pre-renders 100 distinct pages before visitors, never writes during a request, and skips unchanged pages", async () => {
     await fixture(100);
     const input = common();

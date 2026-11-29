@@ -6,8 +6,11 @@
   "workers_dev": true,
   "main": "./workers/app.ts",
   "observability": { "enabled": true },
+  // The Worker version ID binds immutable publication snapshots to the exact
+  // code/assets release that rendered them.
+  "version_metadata": { "binding": "PUBLICATION_VERSION" },
   "triggers": {
-    "crons": ["0 * * * *"]
+    "crons": ["*/5 * * * *", "0 * * * *"]
   },
 
   // D1 Database
@@ -30,6 +33,11 @@
     {
       "binding": "BLOG_IMAGES",
       "bucket_name": "dealsrky-blog-images"
+    },
+    {
+      // Private by default; do not enable public access or a custom domain.
+      "binding": "PUBLICATION_SNAPSHOTS",
+      "bucket_name": "dealsrky-public-render-snapshots-private-production"
     }
   ],
   "ai": {
@@ -51,6 +59,8 @@
     "DEFAULT_AMAZON_TAG_IT": "rky3005-21",
     "BLOG_IMAGES_PUBLIC_BASE_URL": "",
     "BLOG_AUTO_GENERATION": "off",
+    "PUBLIC_RENDER_PUBLICATION": "off",
+    "PUBLICATION_CATALOG_SYNC": "off",
     "BLOG_AI_PRIMARY_MODEL": "",
     "BLOG_AI_NEURON_DAILY_LIMIT": "10000",
     "OLLAMA_CLOUD_BASE_URL": "https://api.ollama.com",

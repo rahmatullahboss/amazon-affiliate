@@ -62,6 +62,27 @@ interface ExistingProductRow extends ProductRecord {
   is_active: number;
 }
 
+interface AdminSheetSyncCaches {
+  previousOwnersByTag: Map<string, Promise<TrackingOwnerRow | null>>;
+  ownerResolutionsByTag: Map<string, Promise<TrackingOwnerRow | null>>;
+}
+
+function memoizedOwnerLookup(
+  cache: Map<string, Promise<TrackingOwnerRow | null>>,
+  key: string,
+  lookup: () => Promise<TrackingOwnerRow | null>
+): Promise<TrackingOwnerRow | null> {
+  const existing = cache.get(key);
+  if (existing) return existing;
+
+  const pending = lookup().catch((error) => {
+    cache.delete(key);
+    throw error;
+  });
+  cache.set(key, pending);
+  return pending;
+}
+
 export async function syncAdminSheetRows(input: {
   db: D1Database;
   kv: KVNamespace;
@@ -95,6 +116,12 @@ export async function syncAdminSheetRows(input: {
 
   const groups = Array.from(groupedRows.values());
   const resultsByIndex: AdminSheetSyncRowResult[] = new Array(input.rows.length);
+  // Reuse tracking-owner reads across rows in this one authenticated request.
+  // Product-specific mappings remain independently resolved for every ASIN.
+  const caches: AdminSheetSyncCaches = {
+    previousOwnersByTag: new Map(),
+    ownerResolutionsByTag: new Map(),
+  };
 
   // Rows targeting the same marketplace + ASIN are processed in input order so
   // duplicate Sheet rows cannot race and produce timing-dependent mappings.
@@ -107,6 +134,7 @@ export async function syncAdminSheetRows(input: {
           resultsByIndex[item.index] = await syncAdminSheetRow({
             ...input,
             row: item.row,
+            caches,
           });
         }
       })
@@ -121,6 +149,7 @@ async function syncAdminSheetRow(input: {
   kv: KVNamespace;
   publicAppUrl?: string;
   row: AdminSheetSyncRowInput;
+  caches: AdminSheetSyncCaches;
   apiKey?: string;
   fallbackApiKeys?: string[];
   serpApiToken?: string;
@@ -159,6 +188,8 @@ async function syncAdminSheetRow(input: {
       .bind(asin, marketplace)
       .first<ExistingProductRow>();
     const existed = Boolean(product);
+    let productChanged = false;
+    let trackingOwnerResolutionAttempted = false;
 
     const tracking = await resolveTrackingOwner({
       db: input.db,
@@ -167,6 +198,10 @@ async function syncAdminSheetRow(input: {
       previousResolvedTrackingTag: input.row.previousResolvedTrackingTag,
       previousAgentSlug: input.row.previousAgentSlug,
       productId: product?.id ?? null,
+      caches: input.caches,
+      onOwnerResolutionAttempt: () => {
+        trackingOwnerResolutionAttempted = true;
+      },
     });
 
     if (!tracking) {
@@ -179,6 +214,7 @@ async function syncAdminSheetRow(input: {
     const shouldRefreshExisting = existed && Boolean(input.row.forceUpdateExisting);
 
     if (!product || shouldRefreshExisting) {
+      productChanged = true;
       const refreshedOrCreated = shouldRefreshExisting
         ? await refreshProductRecord({ ...input, asin, marketplace, status: "active" })
         : await ensureProductRecord({
@@ -195,7 +231,7 @@ async function syncAdminSheetRow(input: {
       };
     }
 
-    await input.db
+    const mappingWrite = await input.db
       .prepare(
         `INSERT INTO agent_products (
            agent_id, product_id, tracking_id, custom_title, is_active
@@ -215,8 +251,10 @@ async function syncAdminSheetRow(input: {
         input.row.customTitle?.trim() || null
       )
       .run();
+    const mappingChanged = (mappingWrite.meta.changes ?? 0) > 0;
 
     if (product.is_active !== 1 || product.status !== "active") {
+      productChanged = true;
       await input.db
         .prepare(
           `UPDATE products
@@ -229,12 +267,16 @@ async function syncAdminSheetRow(input: {
         .run();
     }
 
-    const cache = new CacheService(input.kv);
-    await Promise.all([
-      cache.invalidateForProduct(asin),
-      cache.deletePageData(tracking.agent_slug, asin, marketplace),
-      cache.deleteRedirectUrl(tracking.agent_slug, asin, marketplace),
-    ]);
+    // An unchanged existing Sheet row has not changed public content or its
+    // affiliate mapping. Avoid five redundant KV deletions for that no-op.
+    if (productChanged || mappingChanged || trackingOwnerResolutionAttempted) {
+      const cache = new CacheService(input.kv);
+      await Promise.all([
+        cache.invalidateForProduct(asin),
+        cache.deletePageData(tracking.agent_slug, asin, marketplace),
+        cache.deleteRedirectUrl(tracking.agent_slug, asin, marketplace),
+      ]);
+    }
 
     const baseUrl = (input.publicAppUrl || "https://dealsrky.com").replace(/\/+$/, "");
     const marketplacePath = marketplace.toLowerCase();
@@ -273,12 +315,18 @@ async function resolveTrackingOwner(input: {
   previousResolvedTrackingTag?: string | null;
   previousAgentSlug?: string | null;
   productId: number | null;
+  caches: AdminSheetSyncCaches;
+  onOwnerResolutionAttempt?: () => void;
 }): Promise<TrackingOwnerRow | null> {
   const requestedTag = normalizeTrackingTag(input.trackingTag);
   const previousResolvedTag = normalizeTrackingTag(input.previousResolvedTrackingTag);
   const previousAgentSlug = normalizeAgentSlug(input.previousAgentSlug);
   const previousOwner = previousResolvedTag
-    ? await findTrackingOwnerByTag(input.db, input.marketplace, previousResolvedTag)
+    ? await memoizedOwnerLookup(
+        input.caches.previousOwnersByTag,
+        input.marketplace + ":" + previousResolvedTag,
+        () => findTrackingOwnerByTag(input.db, input.marketplace, previousResolvedTag)
+      )
     : null;
   const previousAgent =
     previousOwner === null && previousAgentSlug
@@ -315,22 +363,23 @@ async function resolveTrackingOwner(input: {
     requestedTag !== previousResolvedTag;
 
   if (sheetChangedTag) {
+    input.onOwnerResolutionAttempt?.();
     return resolveOrCreateTrackingOwner({
       db: input.db,
       marketplace: input.marketplace,
       trackingTag: requestedTag,
       preferredAgentId: previousAgentId ?? undefined,
+      caches: input.caches,
     });
   }
 
   if (requestedTag) {
     // The sheet still contains its last confirmed value, so a changed website
     // mapping/tag is authoritative and must be written back to the sheet.
-    if (
-      previousResolvedTag === requestedTag &&
-      productTracking &&
-      normalizeTrackingTag(productTracking.tracking_tag) !== requestedTag
-    ) {
+    // The product-specific lookup is already constrained to active mapping,
+    // tracking owner and agent rows. Reuse it whether the Sheet value matches
+    // or has drifted; a second tag lookup cannot add information here.
+    if (previousResolvedTag === requestedTag && productTracking) {
       return productTracking;
     }
 
@@ -341,11 +390,13 @@ async function resolveTrackingOwner(input: {
       }
     }
 
+    input.onOwnerResolutionAttempt?.();
     return resolveOrCreateTrackingOwner({
       db: input.db,
       marketplace: input.marketplace,
       trackingTag: requestedTag,
       preferredAgentId: previousAgentId ?? undefined,
+      caches: input.caches,
     });
   }
 
@@ -372,7 +423,21 @@ function normalizeAgentSlug(value: string | null | undefined): string | null {
   return normalized && /^[a-z0-9-]+$/.test(normalized) ? normalized : null;
 }
 
-async function resolveOrCreateTrackingOwner(input: {
+function resolveOrCreateTrackingOwner(input: {
+  db: D1Database;
+  marketplace: string;
+  trackingTag: string;
+  preferredAgentId?: number;
+  caches: AdminSheetSyncCaches;
+}): Promise<TrackingOwnerRow | null> {
+  return memoizedOwnerLookup(
+    input.caches.ownerResolutionsByTag,
+    input.marketplace + ":" + input.trackingTag,
+    () => resolveOrCreateTrackingOwnerUncached(input)
+  );
+}
+
+async function resolveOrCreateTrackingOwnerUncached(input: {
   db: D1Database;
   marketplace: string;
   trackingTag: string;

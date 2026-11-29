@@ -146,8 +146,17 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const comparisonGroups = buildComparisonGroups(productsResult.slice(0, 30));
   const comparisonProducts = comparisonGroups.flatMap(group => group.products);
   const visibleTopRows = topRows.slice(0, 6);
+  // Comparison rows already carry the approved mapping selected by the
+  // homepage feed. Only resolve fallback links for those without a valid
+  // direct URL; collection rows still need their independent resolver.
+  const comparisonDirectHrefs = new Map(comparisonProducts.map(product => [
+    product, createAmazonAffiliateHref(product.asin, product.marketplace, product.tracking_tag),
+  ]));
   const productAffiliateHrefs = await getPublicProductAffiliateHrefs(
-    env.DB, [...comparisonProducts, ...allRows, ...trendingRows, ...visibleTopRows, ...latestRows]
+    env.DB, [
+      ...comparisonProducts.filter(product => !comparisonDirectHrefs.get(product)),
+      ...allRows, ...visibleTopRows, ...latestRows,
+    ]
   );
 
   function toPublicCollectionRows(rows: CollectionProductRow[]): ProductRow[] {
@@ -171,7 +180,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         public_href: product.agent_slug
           ? buildHomepageProductPath(product.agent_slug, product.marketplace, product.asin)
           : `/deals/${product.asin}`,
-        direct_amazon_url: createAmazonAffiliateHref(product.asin, product.marketplace, product.tracking_tag) ?? productAffiliateHrefs.get(product.id) ?? null,
+        direct_amazon_url: comparisonDirectHrefs.get(product) ?? productAffiliateHrefs.get(product.id) ?? null,
       })),
     })),
     posts,

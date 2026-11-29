@@ -5,11 +5,16 @@ import {randomUUID} from "node:crypto";
 import {join,resolve,dirname} from "node:path";
 import {spawn,spawnSync} from "node:child_process";
 import {createRequire} from "node:module";
+import {buildWebhookPayload} from "./qa-webhook-payload.mjs";
 const require=createRequire(join(process.cwd(),"package.json"));
 // Keep this test reusable on exact-source worktrees. Verify the deliberately
 // synthetic local-only config before even creating temporary state.
 const distribution=process.argv.includes("--distribution");
 const webhookProfile=process.argv.includes("--webhook-profile");
+const webhookRowsFlag=process.argv.find(arg=>arg.startsWith("--webhook-rows="));
+const webhookRows=webhookRowsFlag?Number(webhookRowsFlag.slice("--webhook-rows=".length)):1;
+if(!Number.isInteger(webhookRows)||webhookRows<1||webhookRows>25)throw Error("Webhook row count must be 1 through 25");
+if(webhookRows>1&&!webhookProfile)throw Error("--webhook-rows requires --webhook-profile");
 const localCredential=webhookProfile?randomUUID():undefined;
 const useProfiler=process.argv.includes("--profile")||distribution;
 const assetSdk=process.argv.includes("--asset-sdk");
@@ -47,10 +52,11 @@ async function get(path,extra={}){
  return {status:r.status,hit:r.headers.get("x-publication-render")==="HIT",body:await r.text(),headers:r.headers};
 }
 async function postWebhook(){
-  const r=await fetch(base+"/api/webhooks/sheet-row-sync",{method:"POST",headers:{"content-type":"application/json","x-webhook-secret":localCredential},body:JSON.stringify({rows:[{rowNumber:2,asin:"B0WEBHK001",marketplace:"US",trackingTag:"qa-fixture-us-20",customTitle:""}]}),redirect:"manual",signal:AbortSignal.timeout(20000)});
+  const payload=buildWebhookPayload(webhookRows);
+  const r=await fetch(base+"/api/webhooks/sheet-row-sync",{method:"POST",headers:{"content-type":"application/json","x-webhook-secret":localCredential},body:payload.body,redirect:"manual",signal:AbortSignal.timeout(30000)});
   const body=await r.text(),data=JSON.parse(body);
-  qa(r.status===200&&data.status==="ok"&&data.results?.[0]?.status==="existing"&&data.results[0].resolvedTrackingTag==="qa-fixture-us-20","authenticated existing-row webhook");
-  return {status:r.status,hit:false,body,headers:r.headers};
+  qa(r.status===200&&data.status==="ok"&&data.results?.length===payload.rows.length&&data.results.every(result=>result.status==="existing"&&result.resolvedTrackingTag==="qa-fixture-us-20"),"authenticated existing-row webhook batch");
+  return {status:r.status,hit:false,body,headers:r.headers,requestBytes:Buffer.byteLength(payload.body)};
 }
 function contract(doc){
  const html=doc.body;
@@ -77,8 +83,17 @@ try{
      "INSERT INTO blog_posts(title,slug,content,status,is_deleted,published_at) VALUES ('QA mixed article','qa-mixed-article','Synthetic article content for matching traffic workloads.','published',0,'2026-11-25')"]);
  }
  if(webhookProfile){
+   const productValues=Array.from({length:webhookRows},(_,index)=>{
+     const suffix=String(index+1).padStart(3,"0");
+     const id=86001+index;
+     return "("+id+",'B0WEBHK"+suffix+"','Synthetic webhook profile "+suffix+"','/favicon.svg','US','Webhook QA','active',1,0)";
+   }).join(",");
+   const mappingValues=Array.from({length:webhookRows},(_,index)=>
+     "(82001,"+(86001+index)+",82001,'QA Existing Title',1)"
+   ).join(",");
    run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--command",
-     "INSERT INTO products(id,asin,title,image_url,marketplace,category,status,is_active,is_adult) VALUES(86001,'B0WEBHK001','Synthetic webhook profile','/favicon.svg','US','Webhook QA','active',1,0); INSERT INTO agent_products(agent_id,product_id,tracking_id,is_active) VALUES(82001,86001,82001,1);"]);
+     "INSERT INTO products(id,asin,title,image_url,marketplace,category,status,is_active,is_adult) VALUES "+productValues+
+     "; INSERT INTO agent_products(agent_id,product_id,tracking_id,custom_title,is_active) VALUES "+mappingValues+";"]);
  }
  const review="Overview: "+("Synthetic buyer guidance about controls and safety limits. ".repeat(8))+"\n\nDetails: "+("Check retailer pricing, specifications and availability. ".repeat(8));
  const images=JSON.stringify(Array.from({length:8},(_,i)=>"https://example.invalid/synthetic-qa-product-"+i+".webp"));
@@ -117,15 +132,17 @@ try{
  }
  const active=profile=>{if(!profile)return null;const frames=new Map(profile.nodes.map(n=>[n.id,n.callFrame?.functionName]));return (profile.samples??[]).reduce((sum,id,i)=>sum+(["(idle)","(root)","(program)"].includes(frames.get(id))?0:(profile.timeDeltas?.[i]??1000)),0)/1000};
  if(webhookProfile){
-   const values=[];
+   const values=[],bodySizes=[];
    for(let i=0;i<21;i++){
-     await call("Profiler.start");await postWebhook();
+     await call("Profiler.start");
+     const webhook=await postWebhook();
      const ms=active((await call("Profiler.stop")).profile);
-     if(i===0)console.log(JSON.stringify({phase:"cold-authenticated-webhook",sampledCpuMs:ms,errors:0}));
-     else values.push(ms);
+     if(i===0)console.log(JSON.stringify({phase:"cold-authenticated-webhook",rows:webhookRows,requestBytes:webhook.requestBytes,sampledCpuMs:ms,errors:0}));
+     else{values.push(ms);bodySizes.push(webhook.requestBytes);}
    }
    const sorted=values.slice().sort((a,b)=>a-b);
-   console.log(JSON.stringify({phase:"warm-authenticated-webhook",n:values.length,p50:sorted[9],p95:sorted[18],mean:values.reduce((a,b)=>a+b,0)/values.length,errors:0}));
+   const sortedBodies=bodySizes.slice().sort((a,b)=>a-b);
+   console.log(JSON.stringify({phase:"warm-authenticated-webhook",rows:webhookRows,n:values.length,p50:sorted[9],p95:sorted[18],mean:values.reduce((a,b)=>a+b,0)/values.length,requestBytesP50:sortedBodies[9],requestBytesMax:sortedBodies.at(-1),errors:0}));
  }
  for(let i=0;i<5;i++){const doc=await get(paths[0]);qa(doc.status===200&&!doc.hit,"no request-time write")}
  const contracts=new Map();
@@ -201,12 +218,13 @@ try{
    const continuous=process.argv.includes("--mixed-continuous");
    const rounds=continuous?4:2;
    for(let round=1;round<=rounds;round++){
-     const values=[],byRoute={},start=performance.now();let hits=0,bytes=0;
+     const values=[],byRoute={},start=performance.now();let hits=0,bytes=0,requestBytes=0;
      if(continuous)await call("Profiler.start");
      for(const item of ordered){
        const priorSchedulerLogs=marker().length;
        if(!continuous)await call("Profiler.start");
        const doc=item.route==="webhook"?await postWebhook():await get(item.path,item.route==="api"?{accept:"application/json"}:{});
+       if(item.route==="webhook")requestBytes+=doc.requestBytes??0;
        if(item.route==="scheduler"){
          // The callback is asynchronous; wait for its actual completion log.
          const until=Date.now()+15000;
@@ -232,9 +250,9 @@ try{
          if(["(idle)","(root)","(program)"].includes(name))continue;
          self.set(name,(self.get(name)??0)+(profile.timeDeltas?.[i]??1000));
        }
-       console.log(JSON.stringify({phase:(webhookProfile?"continuous-live-shaped-":"continuous-mixed-")+round,n:ordered.length,mean:active(profile)/ordered.length,hits,misses:5,errors:0,bytes,wallMs:Math.round(performance.now()-start),topSelf:[...self].sort((a,b)=>b[1]-a[1]).slice(0,12).map(([name,us])=>({name,msPerRequest:us/1000/ordered.length}))}));
+       console.log(JSON.stringify({phase:(webhookProfile?"continuous-live-shaped-":"continuous-mixed-")+round,n:ordered.length,webhookRows,requestBytes,mean:active(profile)/ordered.length,hits,misses:5,errors:0,bytes,wallMs:Math.round(performance.now()-start),topSelf:[...self].sort((a,b)=>b[1]-a[1]).slice(0,12).map(([name,us])=>({name,msPerRequest:us/1000/ordered.length}))}));
      }else{
-       console.log(JSON.stringify({phase:(webhookProfile?"measured-live-shaped-":"measured-mixed-")+round,...summarize(values),hits,misses:5,errors:0,bytes,wallMs:Math.round(performance.now()-start),routes:Object.fromEntries(Object.entries(byRoute).map(([k,v])=>[k,summarize(v)]))}));
+       console.log(JSON.stringify({phase:(webhookProfile?"measured-live-shaped-":"measured-mixed-")+round,...summarize(values),webhookRows,requestBytes,requestBytesPerWebhook:webhookProfile?requestBytes/8:0,hits,misses:5,errors:0,bytes,wallMs:Math.round(performance.now()-start),routes:Object.fromEntries(Object.entries(byRoute).map(([k,v])=>[k,summarize(v)]))}));
      }
    }
  }

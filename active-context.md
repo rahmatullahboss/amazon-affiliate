@@ -5,7 +5,7 @@
 
 ## Current task
 
-All current Admin Sheet tracking-sync changes were verified, committed, and pushed to the repository default branch.
+Continue the DealsRky production CPU acceptance work in isolated branch perf/dealsrky-product-read-cpu-20261129. Target: actual aggregate Cloudflare Workers Production Median CPU below 10 ms across multiple version-matched, non-overlapping windows, without correctness, SEO, affiliate, security or error regressions. PR #29 is Draft and must remain Draft pending independent review. No Production migration, binding/flag change, canary, merge or deployment without independent review and explicit owner authorization.
 
 ## 2026-08-24 — Public page ad scripts
 
@@ -18,9 +18,10 @@ All current Admin Sheet tracking-sync changes were verified, committed, and push
 
 ## Branch / worktree
 
-- Active branch: `master`.
-- `origin/HEAD` points to `origin/master`; this repository has no `main` branch, so the user's request to merge into main was applied to the actual default branch, `master`.
-- No deployment was performed; deploy only with explicit user instruction.
+- Active candidate branch: perf/dealsrky-product-read-cpu-20261129, local HEAD 2157629fd04b5d6e87d10243991b56e13f3a211f.
+- PR #29 remote branch: review/dealsrky-publication-cpu-20261129, remote HEAD 8f718de6e98ac9828ceb32c3b23052bb1ec89dbe; pre-continuation trees were reported identical, but commit histories diverge. Do not force-push; publish updates by a safe cherry-pick/fast-forward path only.
+- Configured parent workspace remains an unrelated dirty release/dealsrky-blog-analytics-20261109 worktree. Preserve it.
+- No Production deployment was performed; deploy only after explicit owner authorization.
 
 ## Files touched this session
 
@@ -58,9 +59,10 @@ All current Admin Sheet tracking-sync changes were verified, committed, and push
 
 ## Pending decisions / next concrete step
 
-- Retry one real ASIN row from the Admin Sheet and verify the new tag/agent behavior against the live D1 database.
-- A real Zyte API key is still needed for live Zyte fallback verification.
-- Deploy only when the user explicitly requests deployment.
+- Finish read-only review of the current CPU candidate, commit only source/tests/docs (exclude generated Playwright artifacts), and publish to PR #29 without rewriting remote history.
+- Obtain an independent review receipt; none is currently recorded.
+- Production Analytics remains above target in every recent window. Publication snapshot pilot is OFF and its D1 tables/bindings are absent from the active Worker; no rollout is authorized.
+- Confirm Production migration/binding/flag/canary authorization with the owner after independent review. Do not deploy without explicit instruction.
 
 ## Operational reminders
 
@@ -68,5 +70,17 @@ All current Admin Sheet tracking-sync changes were verified, committed, and push
 - Profile: `~/.codexpro/profiles/05ebc342a8080fb254121b0d.json`. Mode `agent`, write `workspace`, bash `full`, auth on.
 - Local MCP: `http://127.0.0.1:8790/mcp`.
 - Daily use: `cd "/Users/rahmatullahzisan/Desktop/Dev/Amazon affiliate" && codexpro start`.
+
+## 2026-11-30 — CPU continuation evidence
+
+- Production Worker version e7a05c47-690a-43b9-b1b3-6e99843e0006 (v329) remains at 100%; publication and blog generation OFF.
+- Seven additional non-overlapping Production windows (20:30–23:15 UTC) all had zero errors but P50 CPU 12.196–45.591 ms; the <10 ms gate failed every time.
+- Route cohort 20:30–22:30 UTC: 127 product requests consumed 65.4% of sampled route CPU (P50/P95 32/69 ms). Revised Accept handling makes 120/127 eligible for the public HTML snapshot path; 7 no-cache and 6 pragma requests bypass.
+- Local matched benchmarks: 109-event candidate materially improved vs baseline; 77-event candidate remained mixed. Neither substitutes for Production analytics.
+- Verification: unit 46 files/219 tests PASS; API 45 files/152 tests PASS; focused 15 files/50 tests PASS; typecheck, clean build, Wrangler dry-run PASS; isolated catalog browser 7 PASS/1 skip. Default storefront E2E could not start due container uv_interface_addresses error 97. A combined Vitest run was SIGTERM; unit and API suites passed separately.
+- Admin Sheet no-op invalidation was reviewed for inactive-owner reactivation. A new test reproduced stale-cache risk; the implementation now invalidates when owner resolution/reactivation is attempted even if product/mapping writes report no changes.
+- Remote D1 has no public_render_* tables. Active Worker has no snapshot/version binding or publication flags. A private R2 snapshot bucket was created during earlier prep but is not bound to the active Worker; object inventory not checked.
+- Generated Playwright report/test-results files are dirty; do not stage them with code changes.
+- PR #29 has no requested reviewers, reviews or inline review threads. No merge, Production migration, binding/flag/traffic change, canary or deployment.
 
 > This file is updated by the agent at the end of every turn so the next session has fresh state.

@@ -47,6 +47,24 @@ export function prepareDuePublicationPaths(db:D1Database,_version:string,now:num
 export async function listDuePublicationPaths(db:D1Database,version:string,now:number,limit:number) {
   return (await prepareDuePublicationPaths(db,version,now,limit).all<DuePath>()).results;
 }
+
+// A single primary-D1 statement verifies the *current* scope and enrollment
+// token and advances the receipt. This is stronger than a separate post-PUT
+// read followed by an UPDATE: no mutation can occur between verification and
+// receipt advancement. The same selection logic as the bounded queue is used.
+export async function advancePublicationReceipt(db:D1Database,input:{
+  path:string;dirtyToken:string;revision:string;version:string;checked:number;nextCheckAt:number;
+}):Promise<boolean>{
+  const statement=db.prepare(identities(`
+    SELECT * FROM public_render_publication WHERE path=?1
+  `)+`UPDATE public_render_publication
+    SET last_checked_at=?4,next_check_at=?5,checked_version=?6,checked_revision=?3
+    WHERE path=?1 AND dirty_token=?2 AND EXISTS(
+      SELECT 1 FROM identities WHERE path=?1 AND dirty_token=?2 AND current_revision=?3
+    )`);
+  const result=await statement.bind(input.path,input.dirtyToken,input.revision,input.checked,input.nextCheckAt,input.version).run();
+  return result.meta.changes===1;
+}
 // A rolling keyset sweep queues stale revisions without scanning the entire
 // catalog every callback or fan-out writes on the catalog mutation path.
 export async function scanPublicationChanges(db:D1Database,version:string,now:number,limit=PUBLICATION_SCAN_LIMIT,skipIdle=false) {
@@ -93,12 +111,6 @@ export async function readPublicationState(db:D1Database,request:Request,url=new
   if(!asin||!/^[A-Z0-9]{10}$/.test(asin))return null;
   const market=url.searchParams.get("market")?.toUpperCase()??null;
   const row=await db.prepare(`
-  WITH selected AS MATERIALIZED (
-    SELECT category FROM products
-    WHERE asin=?1 AND is_active=1 AND status='active' AND is_adult=0
-    AND EXISTS(SELECT 1 FROM public_render_publication WHERE path=?3)
-    ORDER BY CASE WHEN marketplace COLLATE BINARY=?2 THEN 0 ELSE 1 END,created_at DESC,id DESC LIMIT 1
-  )
   SELECT
     COALESCE((SELECT revision FROM public_render_scope_revision WHERE kind='global' AND scope_key=''),'0') AS shared_revision,
     COALESCE((SELECT revision FROM public_render_scope_revision WHERE kind='asin' AND scope_key=?1),'0') AS asin_revision,
@@ -107,7 +119,14 @@ export async function readPublicationState(db:D1Database,request:Request,url=new
       ELSE COALESCE((SELECT revision FROM public_render_scope_revision WHERE kind='category' AND scope_key=selected.category),'0')
     END AS related_revision
     , e.checked_version, e.checked_revision
-  FROM selected CROSS JOIN public_render_publication e WHERE e.path=?3
+  FROM public_render_publication e CROSS JOIN products selected
+  WHERE e.path=?3 AND selected.id=COALESCE(
+    (SELECT id FROM products WHERE ?2 IS NOT NULL AND asin=?1
+      AND marketplace COLLATE BINARY=?2 AND is_active=1 AND status='active' AND is_adult=0
+      ORDER BY created_at DESC,id DESC LIMIT 1),
+    (SELECT id FROM products WHERE asin=?1 AND is_active=1 AND status='active' AND is_adult=0
+      ORDER BY created_at DESC,id DESC LIMIT 1)
+  )
   `).bind(asin,market,url.pathname+url.search).first<{shared_revision:string;asin_revision:string;related_revision:string;checked_version:string;checked_revision:string}>();
   if(!row)return null;
   const parts=[row.shared_revision,row.asin_revision,row.related_revision];
