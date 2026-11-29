@@ -18,9 +18,9 @@ Continue the DealsRky production CPU acceptance work in isolated branch perf/dea
 
 ## Branch / worktree
 
-- Active candidate branch: perf/dealsrky-product-read-cpu-20261129, local HEAD b10f7c042cb6d0964168ec69a6aaf28a91ca0427, tree efb3b73d844c2c2ffe09bc4c7fe5028e90057108.
-- PR #29 remote branch: review/dealsrky-publication-cpu-20261129, remote HEAD 0f6bcb3ac4ffea7255f9eec1e5427a6ff6fa0908, same tree; update was a safe one-commit fast-forward from 8f718de with no force-push. PR remains Draft.
-- Separate publication worktree .worktrees/dealsrky-pr29-publish-20261130 is detached at local cherry-pick 9f0cee6b4e004c4ee32b485fce8b0b9138a98ade with the same tree; preserve unless explicitly authorized to remove.
+- Active candidate branch: perf/dealsrky-product-read-cpu-20261129. Check git rev-parse HEAD for the current local commit; source/test/evidence changes were committed and published to PR #29 by safe fast-forward commits.
+- PR #29 remote branch: review/dealsrky-publication-cpu-20261129. Check the live GitHub PR head before continuing; local and remote commit IDs may differ while the source tree matches. Never force-push. PR remains Draft.
+- Separate publication worktree .worktrees/dealsrky-pr29-publish-20261130 is an older detached local cherry-pick from the first publication and is not authoritative; preserve unless explicitly authorized to remove.
 - Configured parent workspace remains an unrelated dirty release/dealsrky-blog-analytics-20261109 worktree. Preserve it.
 - Generated Playwright report/test-results changes remain unstaged in the candidate worktree; do not include them in commits.
 - No Production deployment was performed; deploy only after explicit owner authorization.
