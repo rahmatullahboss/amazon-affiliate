@@ -1,5 +1,4 @@
-export function isPublicProductRenderEligible(request:Request):boolean {
- const url=new URL(request.url);
+export function isPublicProductRenderEligible(request:Request,url=new URL(request.url)):boolean {
  return request.method==="GET" && /^\/deals\/[A-Z0-9]{10}$/.test(url.pathname)
    && (!url.search || /^\?market=(US|CA|UK|DE|IT|FR|ES)$/.test(url.search))
    && (request.headers.get("accept")??"").includes("text/html")

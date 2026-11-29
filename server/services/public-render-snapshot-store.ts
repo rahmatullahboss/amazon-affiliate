@@ -27,26 +27,32 @@ function safeHtmlHeaders(headers:Headers):boolean {
 // Verify the complete buffered body, then compare its stored identity to one
 // authoritative primary-D1 revision read. No D1 query on absent/failed R2 reads.
 export async function readVerifiedDurableSnapshot(
-  bucket:R2Bucket, slotRequest:Request, currentIdentity:()=>Promise<Request|null>
+  bucket:R2Bucket, url:URL, version:string, currentRevision:()=>Promise<string|null>
 ):Promise<Response|undefined>{
-  const slot=snapshotIdentity(slotRequest,true);
-  if(!slot)return undefined;
-  const object=await bucket.get(slot.key);
+  // Keep the existing storage format without constructing dummy Requests.
+  if(!/^[a-zA-Z0-9_-]{1,100}$/.test(version)||
+     !/^\/deals\/[A-Z0-9]{10}$/.test(url.pathname)||
+     (url.search&&!/^\?market=(US|CA|UK|DE|IT|FR|ES)$/.test(url.search)))return undefined;
+  const identityPrefix="public-render-v1/"+encodeURIComponent(url.origin)+url.pathname+"/"+
+    encodeURIComponent(url.search+(url.search?"&":"?")+"__render_version="+version);
+  const key="durable/"+identityPrefix;
+  const revisionPrefix=identityPrefix+"%26__render_revision%3D";
+  const object=await bucket.get(key);
   if(!object)return undefined;
   try{
     const metadata=object.customMetadata;
     const expires=Number(metadata?.expiresAt);
     if(!Number.isFinite(expires)||expires<=Date.now()||!metadata?.headers||!metadata.identity||
-       !metadata.identity.startsWith(slot.key.slice("durable/".length)+"%26__render_revision%3D")||
+       !metadata.identity.startsWith(revisionPrefix)||
        object.size>512*1024)return undefined;
     const headers=new Headers(JSON.parse(metadata.headers));
     if(!safeHtmlHeaders(headers))return undefined;
     const bytes=await object.arrayBuffer();
     if(bytes.byteLength!==object.size)return undefined;
-    const current=await currentIdentity();
+    const current=await currentRevision();
     // This is deliberately AFTER the complete storage read. A mutation
     // during transfer cannot turn an obsolete snapshot into a valid response.
-    if(!current||snapshotIdentity(current,true)?.identity!==metadata.identity||expires<=Date.now())return undefined;
+    if(!current||revisionPrefix+current!==metadata.identity||expires<=Date.now())return undefined;
     headers.set("Cache-Control","no-store, no-cache, must-revalidate");
     return new Response(bytes,{status:200,headers});
   }finally{

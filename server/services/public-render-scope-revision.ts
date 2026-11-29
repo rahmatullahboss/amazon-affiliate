@@ -1,8 +1,8 @@
 // Primary-D1 revision guard; never trust a revision from an edge cache.
 const trimChars="char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
 export const PUBLICATION_SCAN_LIMIT = 512;
-type DuePath = {path:string;dirty_token:string;current_revision:string};
-type ScanPath = DuePath & {checked_version:string;checked_revision:string;next_check_at:number};
+type DuePath = {path:string;dirty_token:string;current_revision:string;checked_version:string;checked_revision:string};
+type ScanPath = DuePath & {next_check_at:number};
 function identities(candidateSql:string) {
   return `
     WITH candidates AS MATERIALIZED (${candidateSql}),
@@ -41,7 +41,7 @@ export function prepareDuePublicationPaths(db:D1Database,_version:string,now:num
   return db.prepare(identities(`
     SELECT * FROM public_render_publication INDEXED BY idx_public_render_publication_queue
     WHERE next_check_at<=?1 ORDER BY next_check_at,priority DESC,path LIMIT ?2
-  `)+`SELECT path,dirty_token,current_revision FROM identities ORDER BY next_check_at,priority DESC,path`)
+  `)+`SELECT path,dirty_token,current_revision,checked_version,checked_revision FROM identities ORDER BY next_check_at,priority DESC,path`)
     .bind(now,boundedLimit(limit,64));
 }
 export async function listDuePublicationPaths(db:D1Database,version:string,now:number,limit:number) {
@@ -88,8 +88,8 @@ export async function scanPublicationChanges(db:D1Database,version:string,now:nu
   if(statements.length)await db.batch(statements);
   return {scanned:results.length,queued:changed.length,wrapped:next==="",scopeRowsRead:scan.meta.rows_read};
 }
-export async function readPublicationState(db:D1Database,request:Request):Promise<{revision:string;checkedVersion:string;checkedRevision:string}|null>{
-  const url=new URL(request.url),asin=url.pathname.split("/").at(-1);
+export async function readPublicationState(db:D1Database,request:Request,url=new URL(request.url)):Promise<{revision:string;checkedVersion:string;checkedRevision:string}|null>{
+  const asin=url.pathname.split("/").at(-1);
   if(!asin||!/^[A-Z0-9]{10}$/.test(asin))return null;
   const market=url.searchParams.get("market")?.toUpperCase()??null;
   const row=await db.prepare(`

@@ -16,15 +16,15 @@ const requestFor = (origin: string, path: string) => new Request(new URL(path, o
 // Visitor path: read-only. Never create a snapshot or schedule regeneration.
 // The current primary-D1 revision also verifies eligibility and enrollment.
 export async function readPublishedProduct(input: PublicationInput & { request: Request }): Promise<Response | undefined> {
-  if (!validVersion(input.version) || !isPublicProductRenderEligible(input.request) ||
-      new URL(input.request.url).origin !== input.origin) return undefined;
+  const url=new URL(input.request.url);
+  if (!validVersion(input.version) || !isPublicProductRenderEligible(input.request,url) ||
+      url.origin !== input.origin) return undefined;
   try {
-    const saved=await readVerifiedDurableSnapshot(input.bucket,
-      createPublicRenderKey(input.request,input.version,"0-0-0"),async()=>{
-        const state=await readPublicationState(input.db,input.request);
+    const saved=await readVerifiedDurableSnapshot(input.bucket,url,input.version,async()=>{
+        const state=await readPublicationState(input.db,input.request,url);
         if(!state||!state.checkedVersion)return null;
         if(state.checkedVersion===input.version&&state.checkedRevision!==state.revision)return null;
-        return createPublicRenderKey(input.request,input.version,state.revision);
+        return state.revision;
       });
     if(!saved)return undefined;
     saved.headers.set("X-Publication-Render","HIT");
@@ -54,7 +54,7 @@ export async function publishProductBatch(input: PublicationInput & {
   await scanPublicationChanges(input.db,input.version,now,undefined,input.skipIdleScan);
   const results = await listDuePublicationPaths(input.db,input.version,now,limit);
   const store = createRenderSnapshotStore(input.bucket, { durable: true });
-  for (const { path, dirty_token, current_revision } of results) {
+  for (const { path, dirty_token, current_revision, checked_version, checked_revision } of results) {
     // Leave unstarted rows due when the scheduled callback budget expires.
     if(input.deadline!==undefined&&Date.now()>=input.deadline)break;
     result.checked++;
@@ -63,12 +63,17 @@ export async function publishProductBatch(input: PublicationInput & {
     try {
       if (!validPath(path)) { result.failed++; continue; }
       const request = requestFor(input.origin, path);
-      const revision = await readScopedRenderRevision(input.db, request);
-      if (!revision) { result.hidden++; delay = RECONCILE_MS; continue; }
+      // The bounded due query already read the primary database revision.
+      // Never promote it without the post-render/post-storage checks below.
+      if (current_revision === "hidden") { result.hidden++; delay = RECONCILE_MS; continue; }
+      if (!/^(?:0|[a-f0-9]{32})(?:-(?:0|[a-f0-9]{32})){2}$/.test(current_revision)) { result.failed++; continue; }
+      const revision = current_revision;
       const key = createPublicRenderKey(request, input.version, revision);
       // Refresh before expiry so the reconciliation interval cannot
       // leave a valid unchanged page without a snapshot until the next check.
-      if (await store.has(key, RECONCILE_MS + 15 * 60 * 1000)) {
+      // First generation or changed revision cannot reuse the prior receipt.
+      if (checked_version===input.version && checked_revision===revision &&
+          await store.has(key, RECONCILE_MS + 15 * 60 * 1000)) {
         result.unchanged++;
         delay = RECONCILE_MS;
         continue;

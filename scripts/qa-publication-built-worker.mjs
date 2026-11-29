@@ -63,6 +63,10 @@ try{
  }
  run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--file","test/support/catalog-browser-fixture.sql"]);
  run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--file","test/support/publication-browser-fixture.sql"]);
+ if(process.argv.includes("--mixed")){
+   run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--command",
+     "INSERT INTO blog_posts(title,slug,content,status,is_deleted,published_at) VALUES ('QA mixed article','qa-mixed-article','Synthetic article content for matching traffic workloads.','published',0,'2026-11-25')"]);
+ }
  const review="Overview: "+("Synthetic buyer guidance about controls and safety limits. ".repeat(8))+"\n\nDetails: "+("Check retailer pricing, specifications and availability. ".repeat(8));
  const images=JSON.stringify(Array.from({length:8},(_,i)=>"https://example.invalid/synthetic-qa-product-"+i+".webp"));
  const quote=v=>"'"+v.replace(/'/g,"''")+"'";
@@ -128,6 +132,44 @@ try{
  console.log(JSON.stringify({phase:"scheduled-publication",batches:13,generated,unchanged,meanSampledCpuMs:profile?active(profile)/100:null,elapsedMs:Math.round(performance.now()-began)}));
  const hit=await sample("publication-hit-100-unique",true);
  if(distribution)await sample("publication-hit-repeat",true);
+ if(process.argv.includes("--mixed")){
+   qa(distribution,"mixed requires per-request profiles");
+   // Match the 77-event production sample: 60 product, 4 home, 4 API,
+   // 3 article, 5 lightweight routes, 1 scheduler. Five products are
+   // intentionally non-enrolled supported-market variants to test misses.
+   const mixed=[
+     ...paths.slice(0,55).map(path=>({path,route:"product-hit",hit:true})),
+     ...paths.slice(55,60).map(path=>({path:path+"?market=US",route:"product-miss",hit:false})),
+     ...Array.from({length:4},()=>({path:"/?market=US",route:"home",hit:false})),
+     ...Array.from({length:4},()=>({path:"/api/public/products?page=1&limit=12",route:"api",hit:false})),
+     ...Array.from({length:3},()=>({path:"/blog/qa-mixed-article",route:"article",hit:false})),
+     ...Array.from({length:5},()=>({path:"/robots.txt",route:"other",hit:false})),
+     {path:"/cdn-cgi/handler/scheduled?cron="+encodeURIComponent("*/5 * * * *"),route:"scheduler",hit:false}
+   ];
+   const ordered=mixed.map((_,i)=>mixed[(i*17)%mixed.length]);
+   const summarize=(values)=>{const sorted=values.slice().sort((a,b)=>a-b);return {n:values.length,p50:sorted[Math.ceil(values.length*.5)-1],p95:sorted[Math.ceil(values.length*.95)-1],mean:values.reduce((a,b)=>a+b,0)/values.length,under10:values.filter(v=>v<10).length}};
+   for(let round=1;round<=2;round++){
+     const values=[],byRoute={},start=performance.now();let hits=0,bytes=0;
+     for(const item of ordered){
+       const priorSchedulerLogs=marker().length;
+       await call("Profiler.start");const doc=await get(item.path,item.route==="api"?{accept:"application/json"}:{});
+       if(item.route==="scheduler"){
+         // The callback is asynchronous; wait for its actual completion log.
+         const until=Date.now()+15000;
+         while(Date.now()<until&&marker().length===priorSchedulerLogs)await sleep(25);
+         qa(marker().length>priorSchedulerLogs,"mixed scheduled callback receipt");
+       }
+       const ms=active((await call("Profiler.stop")).profile);values.push(ms);
+       (byRoute[item.route]??=[]).push(ms);
+       qa(doc.status===200&&doc.hit===item.hit,"mixed "+item.route+" "+doc.status);
+       if(item.hit){qa(contract(doc)===contracts.get(item.path),"mixed HIT contract");hits++}
+       if(item.route==="product-miss")contract(doc);
+       if(item.route==="api")qa(Array.isArray(JSON.parse(doc.body).products)||Array.isArray(JSON.parse(doc.body).data),"mixed API shape");
+       bytes+=Buffer.byteLength(doc.body);
+     }
+     console.log(JSON.stringify({phase:"measured-mixed-"+round,...summarize(values),hits,misses:5,errors:0,bytes,wallMs:Math.round(performance.now()-start),routes:Object.fromEntries(Object.entries(byRoute).map(([k,v])=>[k,summarize(v)]))}));
+   }
+ }
  // Measure the unchanged steady-state scheduler, not just document serving.
  await call("Profiler.start");
  const idleBatches=5;
