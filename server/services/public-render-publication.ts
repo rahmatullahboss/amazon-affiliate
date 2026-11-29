@@ -1,7 +1,7 @@
 import { createPublicRenderKey, isPublicProductRenderEligible } from "./public-product-render-cache";
 import { listDuePublicationPaths, readPublicationState, readScopedRenderRevision, scanPublicationChanges } from "./public-render-scope-revision";
 import { syncPublicationCatalogBatch, withPublicationLease } from "./public-render-catalog";
-import { createRenderSnapshotStore } from "./public-render-snapshot-store";
+import { createRenderSnapshotStore, readVerifiedDurableSnapshot } from "./public-render-snapshot-store";
 
 type PublicationInput = {
   db: D1Database;
@@ -19,23 +19,15 @@ export async function readPublishedProduct(input: PublicationInput & { request: 
   if (!validVersion(input.version) || !isPublicProductRenderEligible(input.request) ||
       new URL(input.request.url).origin !== input.origin) return undefined;
   try {
-    const state = await readPublicationState(input.db, input.request);
-    if (!state || !state.checkedVersion) return undefined;
-    const revision = state.revision;
-    // A known cold/stale generation should not pay an R2 read before SSR.
-    // Other deployment versions can still have a valid version-specific slot.
-    if (state.checkedVersion === input.version && state.checkedRevision !== revision) return undefined;
-    const store = createRenderSnapshotStore(input.bucket, { durable: true });
-    const saved = await store.match(createPublicRenderKey(input.request, input.version, revision));
-    if (!saved) return undefined;
-    // A mutation during the asynchronous object lookup must not be served.
-    let stillCurrent = false;
-    try { stillCurrent = (await readScopedRenderRevision(input.db, input.request)) === revision; }
-    finally { if (!stillCurrent) await saved.body?.cancel().catch(()=>undefined); }
-    if (!stillCurrent) return undefined;
-    // The storage response is locally constructed; its headers are mutable.
-    saved.headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
-    saved.headers.set("X-Publication-Render", "HIT");
+    const saved=await readVerifiedDurableSnapshot(input.bucket,
+      createPublicRenderKey(input.request,input.version,"0-0-0"),async()=>{
+        const state=await readPublicationState(input.db,input.request);
+        if(!state||!state.checkedVersion)return null;
+        if(state.checkedVersion===input.version&&state.checkedRevision!==state.revision)return null;
+        return createPublicRenderKey(input.request,input.version,state.revision);
+      });
+    if(!saved)return undefined;
+    saved.headers.set("X-Publication-Render","HIT");
     return saved;
   } catch {
     return undefined;

@@ -116,6 +116,8 @@ describe("native scalable publication",()=>{
     expect(await readPublishedProduct({...input,bucket:racing,request})).toBeUndefined();
     reads=0;
     expect(await readPublishedProduct({...input,bucket:broken,request})).toBeUndefined();
-    expect(reads).toBe(0);
+    // R2-first trades a stale-slot lookup for eliminating the initial D1
+    // request. The authoritative revision check still rejects stale bodies.
+    expect(reads).toBe(1);
   });
 });

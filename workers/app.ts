@@ -10,6 +10,7 @@ type PublicationBindings = {
 };
 type Env = Cloudflare.Env & Bindings & PublicationBindings;
 import { shouldRedirectToPublicAppUrl } from "../server/utils/url";
+import { isPublicReadApiRequest } from "../server/utils/public-read-route";
 
 declare module "react-router" {
   export interface AppLoadContext {
@@ -230,6 +231,12 @@ export default {
       });
     }
 
+    // The exact public GET cohort does not need the admin/auth/ingestion
+    // module graph. All other methods and paths retain original dispatch.
+    if(isPublicReadApiRequest(request.method,url.pathname)){
+      const {publicReadApi}=await import("../server/public-read-api");
+      return publicReadApi.fetch(request,env,ctx);
+    }
     // Load Hono only for API and tracked redirects, not document/robots requests.
     if (url.pathname.startsWith("/go/") || url.pathname.startsWith("/api/")) {
       const { apiApp } = await import("../server/api");

@@ -23,6 +23,36 @@ function safeHtmlHeaders(headers:Headers):boolean {
   return /^text\/html(?:;|$)/i.test(headers.get("content-type")??"")
     && !["set-cookie","vary","location","content-range"].some(name=>headers.has(name));
 }
+// A durable slot already identifies the deployment and exact document URL.
+// Verify the complete buffered body, then compare its stored identity to one
+// authoritative primary-D1 revision read. No D1 query on absent/failed R2 reads.
+export async function readVerifiedDurableSnapshot(
+  bucket:R2Bucket, slotRequest:Request, currentIdentity:()=>Promise<Request|null>
+):Promise<Response|undefined>{
+  const slot=snapshotIdentity(slotRequest,true);
+  if(!slot)return undefined;
+  const object=await bucket.get(slot.key);
+  if(!object)return undefined;
+  try{
+    const metadata=object.customMetadata;
+    const expires=Number(metadata?.expiresAt);
+    if(!Number.isFinite(expires)||expires<=Date.now()||!metadata?.headers||!metadata.identity||
+       !metadata.identity.startsWith(slot.key.slice("durable/".length)+"%26__render_revision%3D")||
+       object.size>512*1024)return undefined;
+    const headers=new Headers(JSON.parse(metadata.headers));
+    if(!safeHtmlHeaders(headers))return undefined;
+    const bytes=await object.arrayBuffer();
+    if(bytes.byteLength!==object.size)return undefined;
+    const current=await currentIdentity();
+    // This is deliberately AFTER the complete storage read. A mutation
+    // during transfer cannot turn an obsolete snapshot into a valid response.
+    if(!current||snapshotIdentity(current,true)?.identity!==metadata.identity||expires<=Date.now())return undefined;
+    headers.set("Cache-Control","no-store, no-cache, must-revalidate");
+    return new Response(bytes,{status:200,headers});
+  }finally{
+    if(!object.bodyUsed)await object.body.cancel().catch(()=>undefined);
+  }
+}
 export function createRenderSnapshotStore(bucket:R2Bucket,options:{durable?:boolean}={}):RenderStore {
   const durable=options.durable===true;
   return {

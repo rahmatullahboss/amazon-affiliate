@@ -20,7 +20,11 @@ if(!Number.isInteger(size)||size<100||size>4715)throw Error("Invalid fixture siz
 const extra=Math.min(58,size),expected=size*2+extra;
 const root=mkdtempSync("/tmp/dealsrky-full-catalog-"),persist=join(root,"state");
 const env={...process.env,CI:"1",NODE_OPTIONS:"--require="+join(process.cwd(),"test/support/loopback-network.cjs")};
-const base="http://127.0.0.1:5184";
+const port=Number(process.argv[3]??5185);
+if(!Number.isInteger(port)||port<1024||port>65535)throw Error("Invalid local port");
+const base="http://127.0.0.1:"+port;
+try{await fetch(base+"/robots.txt",{signal:AbortSignal.timeout(1000)});throw Error("Local QA port already in use");}
+catch(error){if(!(error instanceof TypeError)||error.cause?.code!=="ECONNREFUSED")throw error;}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const qa=(ok,label)=>{if(!ok)throw Error(label)};
 let worker,logs="",pending="",markers=[];
@@ -72,7 +76,7 @@ try{
  INSERT INTO agent_products(agent_id,product_id,tracking_id,custom_title,is_active,updated_at)
  SELECT 83001,id,CASE marketplace WHEN 'US' THEN 83001 ELSE 83002 END,title,1,'2026-11-03' FROM products WHERE id BETWEEN 200001 AND 215000;
  INSERT INTO products(id,asin,title,image_url,marketplace,status,is_active,is_adult) VALUES (220001,'H000000001','Hidden','/favicon.svg','US','active',1,1);`);
- worker=spawn("npx",["--no-install","wrangler","dev","--config",config,"--local","--persist-to",persist,"--ip","127.0.0.1","--port","5184","--inspector-port","0","--test-scheduled","--var","PUBLIC_RENDER_PUBLICATION:on","--var","PUBLICATION_CATALOG_SYNC:on","--var","PUBLIC_APP_URL:"+base],{env,stdio:["ignore","pipe","pipe"],detached:true});
+ worker=spawn("npx",["--no-install","wrangler","dev","--config",config,"--local","--persist-to",persist,"--ip","127.0.0.1","--port",String(port),"--inspector-port","0","--test-scheduled","--var","PUBLIC_RENDER_PUBLICATION:on","--var","PUBLICATION_CATALOG_SYNC:on","--var","PUBLIC_APP_URL:"+base],{env,stdio:["ignore","pipe","pipe"],detached:true});
  for(const stream of [worker.stdout,worker.stderr])stream.on("data",chunk=>{
   const s=chunk.toString();logs=(logs+s).slice(-10000);pending+=s;
   const lines=pending.split("\n");pending=lines.pop()??"";
@@ -96,7 +100,8 @@ try{
  for(let n=1;n<=size;n++){paths.push([path(n),n<=extra?"CA":"US",n]);paths.push([path(n)+"?market=US","US",n]);if(n<=extra)paths.push([path(n)+"?market=CA","CA",n]);}
  let hits=0,bytes=0,parity=0;const verifyStart=performance.now();
  // Every URL is requested after prewarming, with bounded concurrent HTTP reads.
- for(let i=0;i<paths.length;i+=8)await Promise.all(paths.slice(i,i+8).map(async([url,market,n])=>{
+ for(let i=0;i<paths.length;i+=8){
+ await Promise.all(paths.slice(i,i+8).map(async([url,market,n])=>{
   const doc=await get(url);qa(doc.hit,"Missing hit "+url);
   const c=contract(doc,market);qa(doc.body.includes("Scale "+market+" "+n),"Wrong market/product "+url);
   hits++;bytes+=Buffer.byteLength(doc.body);
@@ -106,6 +111,8 @@ try{
    parity++;
   }
  }));
+  if(i%600===0)receipt({phase:"http-verification-progress",size,expected,generated,enrolled,hits,parity,bytes});
+ }
  const hidden=await get("/deals/H000000001");qa(hidden.status===302&&!hidden.hit,"hidden product");
  const q=p=>wall.slice().sort((a,b)=>a-b)[Math.ceil(wall.length*p)-1];
  const result={pass:true,localOnly:true,size,marketVariants:extra,expected,enrolled,generated,checked,batches,hits,misses:expected-hits,parity,errors:0,meanBytes:bytes/hits,generationMs:Math.round(generationMs),verificationMs:Math.round(performance.now()-verifyStart),batchWallP50:Math.round(q(.5)),batchWallP95:Math.round(q(.95)),idleChecked:idle.checked};

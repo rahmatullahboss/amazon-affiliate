@@ -50,6 +50,33 @@ describe("publication scheduler checkpoint and body failure",()=>{
   }}) as R2Bucket;
   expect(await readPublishedProduct({...input,bucket:proxy,request:request(1)})).toBeUndefined();
   expect(await (await readPublishedProduct({...input,request:request(1)}))?.text()).toBe("fixture HTML");
+  let dbReads=0;
+  const measured=new Proxy(db,{get(target,key){
+    if(key==="prepare")return (sql:string)=>{dbReads++;return target.prepare(sql);};
+    const value=Reflect.get(target,key);return typeof value==="function"?value.bind(target):value;
+  }}) as D1Database;
+  expect(await readPublishedProduct({...input,db:measured,request:request(99)})).toBeUndefined();
+  expect(dbReads).toBe(0);
+  expect(await readPublishedProduct({...input,db:measured,bucket:proxy,request:request(1)})).toBeUndefined();
+  expect(dbReads).toBe(0);
+  expect(await (await readPublishedProduct({...input,db:measured,request:request(1)}))?.text()).toBe("fixture HTML");
+  expect(dbReads).toBe(1);
+  const duringBody=new Proxy(bucket,{get(target,key){
+   if(key==="get")return async(name:string)=>{
+    const obj=await target.get(name);
+    if(!obj)return null;
+    return new Proxy(obj,{get(object,field){
+     if(field==="arrayBuffer")return async()=>{
+       const bytes=await object.arrayBuffer();
+       await db.prepare("UPDATE products SET title='Body transfer mutation' WHERE id=260001").run();
+       return bytes;
+     };
+     const value=Reflect.get(object,field);return typeof value==="function"?value.bind(object):value;
+    }});
+   };
+   const value=Reflect.get(target,key);return typeof value==="function"?value.bind(target):value;
+  }}) as R2Bucket;
+  expect(await readPublishedProduct({...input,bucket:duringBody,request:request(1)})).toBeUndefined();
   await db.prepare("UPDATE public_render_publication SET next_check_at=0").run();
   expect((await publishProductBatch({...input,deadline:Date.now()-1})).checked).toBe(0);
   expect((await db.prepare("SELECT COUNT(*) AS n FROM public_render_publication WHERE next_check_at=0").first<{n:number}>())?.n).toBe(3);

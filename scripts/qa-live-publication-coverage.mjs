@@ -34,6 +34,6 @@ async function collect(from,to){
   }
 }
 await collect(start,end);
-function summarize(map){return [...map].map(([key,a])=>{const x=a.values.sort((a,b)=>a-b);const q=p=>x[Math.ceil(p*x.length)-1];return {key,n:x.length,p50:q(.5),p95:q(.95),under10:x.filter(v=>v<10).length,nonOk:a.errors,unknownOutcome:a.unknown}}).sort((a,b)=>b.n-a.n)}
+function summarize(map){return [...map].map(([key,a])=>{const x=a.values.sort((a,b)=>a-b);const q=p=>x[Math.ceil(p*x.length)-1];return {key,n:x.length,p50:q(.5),p95:q(.95),mean:x.reduce((sum,v)=>sum+v,0)/x.length,under10:x.filter(v=>v<10).length,nonOk:a.errors,unknownOutcome:a.unknown}}).sort((a,b)=>b.n-a.n)}
 const counts=[...paths.values()].sort((a,b)=>b-a);
 console.log(JSON.stringify({start:new Date(start).toISOString(),end:new Date(end).toISOString(),calls,truncated,versions:summarize(versions),routes:summarize(groups),productRequests,eligibleShape,distinctEligiblePaths:paths.size,distinctAsins:asins.size,top100Requests:counts.slice(0,100).reduce((a,b)=>a+b,0),exactMarket,otherQuery,credentialed,missingAccept}));
