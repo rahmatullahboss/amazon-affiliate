@@ -9,8 +9,8 @@ type PublicationBindings = {
   PUBLICATION_VERSION?: { id: string };
 };
 type Env = Cloudflare.Env & Bindings & PublicationBindings;
-import { shouldRedirectToPublicAppUrl } from "../server/utils/url";
-import { isPublicReadApiRequest } from "../server/utils/public-read-route";
+import { shouldRedirectParsedPublicAppUrl } from "../server/utils/url";
+import { isPublicReadApiRequest, isSheetRowWebhookRequest } from "../server/utils/public-read-route";
 
 declare module "react-router" {
   export interface AppLoadContext {
@@ -161,22 +161,37 @@ async function buildSitemapResponse(env: Env): Promise<Response> {
   });
 }
 
+// The parsed origin is immutable for the configured string. Never cache
+// request, tenant, database revision or binding objects in this memo.
+let publicationOriginMemo:{configured:string;origin:string|null}|undefined;
 // Optional prototype bindings; no production resources are provisioned here.
 function publicationConfig(env: Env) {
   const options: PublicationBindings = env;
   if (options.PUBLIC_RENDER_PUBLICATION !== "on" ||
       !options.PUBLICATION_SNAPSHOTS || !options.PUBLICATION_VERSION?.id) return null;
-  try {
-    const origin = new URL(env.PUBLIC_APP_URL || PUBLIC_SITE_URL).origin;
-    return { db: env.DB, bucket: options.PUBLICATION_SNAPSHOTS, version: options.PUBLICATION_VERSION.id, origin };
-  } catch { return null; }
+  const configured=env.PUBLIC_APP_URL||PUBLIC_SITE_URL;
+  if(publicationOriginMemo?.configured!==configured){
+    let origin:string|null=null;
+    try{origin=new URL(configured).origin;}catch{}
+    publicationOriginMemo={configured,origin};
+  }
+  const origin=publicationOriginMemo.origin;
+  return origin?{db:env.DB,bucket:options.PUBLICATION_SNAPSHOTS,version:options.PUBLICATION_VERSION.id,origin}:null;
+}
+
+function applyDocumentPolicy(headers:Headers){
+  headers.set("Cache-Control","no-store, no-cache, must-revalidate");
+  headers.set("X-Frame-Options","DENY");
+  headers.set("X-Content-Type-Options","nosniff");
+  headers.set("Referrer-Policy","strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy","camera=(), microphone=(), geolocation=(), payment=(), usb=()");
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const acceptsHtml = (request.headers.get("accept") || "").includes("text/html");
-    const canonicalUrl = shouldRedirectToPublicAppUrl(request.url, env);
+    const canonicalUrl = shouldRedirectParsedPublicAppUrl(url, env);
 
     if (canonicalUrl && (request.method === "GET" || request.method === "HEAD")) {
       return Response.redirect(canonicalUrl, 301);
@@ -237,6 +252,11 @@ export default {
       const {publicReadApi}=await import("../server/public-read-api");
       return publicReadApi.fetch(request,env,ctx);
     }
+    // Measured live webhook cohort does not require admin/auth/blog routers.
+    if(isSheetRowWebhookRequest(request.method,url.pathname)){
+      const {webhookApi}=await import("../server/webhook-api");
+      return webhookApi.fetch(request,env,ctx);
+    }
     // Load Hono only for API and tracked redirects, not document/robots requests.
     if (url.pathname.startsWith("/go/") || url.pathname.startsWith("/api/")) {
       const { apiApp } = await import("../server/api");
@@ -244,14 +264,18 @@ export default {
     }
 
     // Publication mode is opt-in; request handling never generates or writes HTML.
-    const publication = publicationConfig(env);
-    let published: Response | undefined;
-    if (publication && /^\/deals\/[A-Z0-9]{10}$/.test(url.pathname)) {
+    const publication = request.method==="GET" && /^\/deals\/[A-Z0-9]{10}$/.test(url.pathname) ? publicationConfig(env) : null;
+    if (publication) {
       const { readPublishedProduct } = await import("../server/services/public-render-publication");
-      published = await readPublishedProduct({ ...publication, request });
+      const published = await readPublishedProduct({ ...publication, request, url });
+      if(published){
+        // The snapshot store constructed this response with mutable headers.
+        // Reapply the exact document policy without a second body wrapper.
+        applyDocumentPolicy(published.headers);
+        return published;
+      }
     }
-    // Both paths must pass through the same document response policy below.
-    const response = published ?? await requestHandler(request, {
+    const response = await requestHandler(request, {
       cloudflare: { env, ctx },
     });
 
@@ -265,21 +289,16 @@ export default {
 
     const contentType = response.headers.get("content-type") || "";
     if (contentType.includes("text/html")) {
-      const headers = new Headers(response.headers);
-      headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
-      headers.set("X-Frame-Options", "DENY");
-      headers.set("X-Content-Type-Options", "nosniff");
-      headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-      headers.set(
-        "Permissions-Policy",
-        "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
-      );
-
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
+      // Native SSR produces a mutable Response. Avoid wrapping the stream
+      // and cloning its headers again. Preserve immutable-response fallback.
+      try{
+        applyDocumentPolicy(response.headers);
+        return response;
+      }catch{
+        const headers=new Headers(response.headers);
+        applyDocumentPolicy(headers);
+        return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+      }
     }
 
     return response;

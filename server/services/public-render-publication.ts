@@ -15,8 +15,8 @@ const requestFor = (origin: string, path: string) => new Request(new URL(path, o
 
 // Visitor path: read-only. Never create a snapshot or schedule regeneration.
 // The current primary-D1 revision also verifies eligibility and enrollment.
-export async function readPublishedProduct(input: PublicationInput & { request: Request }): Promise<Response | undefined> {
-  const url=new URL(input.request.url);
+export async function readPublishedProduct(input: PublicationInput & { request: Request; url?:URL }): Promise<Response | undefined> {
+  const url=input.url??new URL(input.request.url);
   if (!validVersion(input.version) || !isPublicProductRenderEligible(input.request,url) ||
       url.origin !== input.origin) return undefined;
   try {

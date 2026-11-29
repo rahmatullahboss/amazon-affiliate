@@ -286,7 +286,10 @@ async function resolveTrackingOwner(input: {
       : null;
   const previousAgentId = previousOwner?.agent_id ?? previousAgent?.id ?? null;
   let productTracking: TrackingOwnerRow | null = null;
-  if (input.productId) {
+  // An explicitly supplied new/different tag resolves by tag and preferred
+  // agent below. Only blank cells or the last confirmed tag reconcile the
+  // website product mapping. Avoid fetching an unused mapping otherwise.
+  if (input.productId && (requestedTag === null || requestedTag === previousResolvedTag)) {
     if (previousAgentId) {
       productTracking = await findProductTrackingOwnerForAgent(
         input.db,
