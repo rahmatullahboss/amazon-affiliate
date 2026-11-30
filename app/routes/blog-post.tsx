@@ -110,88 +110,67 @@ export async function loader({ params, request, context }: Route.LoaderArgs) {
     countryHeader: request.headers.get("cf-ipcountry"),
   });
 
-  const row = await env.DB.prepare(
-    `SELECT id, title, slug, excerpt, content, cover_image_key, cover_image_alt,
-            cta_label, cta_url, cta_disclosure, seo_title, seo_description,
-            published_at, updated_at, generation_source, generation_focus_asin, generation_marketplace
-     FROM blog_posts
-     WHERE slug = ? AND is_deleted = 0 AND status = 'published'
-     LIMIT 1`
-  )
-    .bind(slug)
-    .first<{
-      id: number;
-      title: string;
-      slug: string;
-      excerpt: string | null;
-      content: string;
-      cover_image_key: string | null;
-      cover_image_alt: string | null;
-      cta_label: string | null;
-      cta_url: string | null;
-      cta_disclosure: string | null;
-      seo_title: string | null;
-      seo_description: string | null;
-      published_at: string | null;
-      updated_at: string;
-      generation_source: "manual" | "ai";
-      generation_focus_asin: string | null;
-      generation_marketplace: string | null;
-    }>();
+  type ArticleRow = {
+    id: number; title: string; slug: string; excerpt: string | null;
+    content: string; cover_image_key: string | null; cover_image_alt: string | null;
+    cta_label: string | null; cta_url: string | null; cta_disclosure: string | null;
+    seo_title: string | null; seo_description: string | null;
+    published_at: string | null; updated_at: string;
+    generation_source: "manual" | "ai"; generation_focus_asin: string | null;
+    generation_marketplace: string | null;
+  };
+  type FeaturedRow = { asin: string; title: string; image_url: string | null; marketplace: string };
 
-  if (!row) {
-    throw new Response("Article not found", { status: 404 });
-  }
-
-  const relatedQuery = env.DB.prepare(
-    `SELECT id, title, slug, generation_source, generation_marketplace, is_featured, published_at, updated_at
-     FROM blog_posts
-     WHERE is_deleted = 0
-       AND status = 'published'
-       AND slug != ?
-     ORDER BY published_at DESC, updated_at DESC
-     LIMIT 12`
-  ).bind(slug);
-
-  // Preserve the featured product projection, but share the D1 round trip.
-  const featuredQuery = row.generation_focus_asin && row.generation_marketplace
-    ? env.DB.prepare(
-        `SELECT asin, title, image_url, marketplace
-         FROM products
-         WHERE asin = ?
-           AND marketplace = ?
-           AND is_active = 1
-           AND status = 'active'
-           AND is_adult = 0
-         LIMIT 1`
-      ).bind(row.generation_focus_asin, row.generation_marketplace)
-    : null;
-
-  const isMarketplaceAligned =
-    !row.generation_marketplace ||
-    row.generation_marketplace.trim().toUpperCase() === preferredMarketplace;
-
-  const [readResults, directAmazonUrl] = await Promise.all([
-    featuredQuery
-      ? env.DB.batch([relatedQuery, featuredQuery])
-      : relatedQuery.all<BlogPostData["relatedPosts"][number]>().then(result => [result]),
-    isMarketplaceAligned
-      ? resolveBlogAmazonCtaUrl({
-          db: env.DB,
-          ctaUrl: row.cta_url,
-          preferredMarketplace,
-          generationFocusAsin: row.generation_focus_asin,
-          generationMarketplace: row.generation_marketplace,
-        })
-      : Promise.resolve(null),
+  // A single D1 batch shares the read transaction and transport for the
+  // article, related cards and optional featured product. The featured
+  // lookup is gated by the same published article and visibility predicates.
+  const [articleResult, relatedResult, featuredResult] = await env.DB.batch<ArticleRow | BlogPostData["relatedPosts"][number] | FeaturedRow>([
+    env.DB.prepare(
+      `SELECT id, title, slug, excerpt, content, cover_image_key, cover_image_alt,
+              cta_label, cta_url, cta_disclosure, seo_title, seo_description,
+              published_at, updated_at, generation_source, generation_focus_asin, generation_marketplace
+       FROM blog_posts
+       WHERE slug = ? AND is_deleted = 0 AND status = 'published'
+       LIMIT 1`
+    ).bind(slug),
+    env.DB.prepare(
+      `SELECT id, title, slug, generation_source, generation_marketplace, is_featured, published_at, updated_at
+       FROM blog_posts
+       WHERE is_deleted = 0 AND status = 'published' AND slug != ?
+         AND EXISTS (SELECT 1 FROM blog_posts WHERE slug = ? AND is_deleted = 0 AND status = 'published')
+       ORDER BY published_at DESC, updated_at DESC
+       LIMIT 12`
+    ).bind(slug, slug),
+    env.DB.prepare(
+      `WITH article AS MATERIALIZED (
+         SELECT generation_focus_asin, generation_marketplace FROM blog_posts
+         WHERE slug = ? AND is_deleted = 0 AND status = 'published' LIMIT 1
+       )
+       SELECT asin, title, image_url, marketplace FROM products
+       WHERE asin = (SELECT generation_focus_asin FROM article)
+         AND marketplace = (SELECT generation_marketplace FROM article)
+         AND (SELECT generation_focus_asin FROM article) <> ''
+         AND (SELECT generation_marketplace FROM article) <> ''
+         AND is_active = 1 AND status = 'active' AND is_adult = 0
+       LIMIT 1`
+    ).bind(slug),
   ]);
-  const relatedRows = readResults[0].results as BlogPostData["relatedPosts"];
-  const featuredProduct = (readResults[1]?.results?.[0] ?? null) as {
-    asin: string;
-    title: string;
-    image_url: string | null;
-    marketplace: string;
-  } | null;
+  const row = articleResult.results[0] as ArticleRow | undefined;
+  if (!row) throw new Response("Article not found", { status: 404 });
+
+  const isMarketplaceAligned = !row.generation_marketplace ||
+    row.generation_marketplace.trim().toUpperCase() === preferredMarketplace;
+  const directAmazonUrl = isMarketplaceAligned
+    ? await resolveBlogAmazonCtaUrl({
+        db: env.DB,
+        ctaUrl: row.cta_url,
+        preferredMarketplace,
+        generationFocusAsin: row.generation_focus_asin,
+        generationMarketplace: row.generation_marketplace,
+      })
+    : null;
+  const relatedRows = relatedResult.results as BlogPostData["relatedPosts"];
+  const featuredProduct = (featuredResult.results[0] ?? null) as FeaturedRow | null;
 
   return {
     id: row.id,
