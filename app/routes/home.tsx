@@ -38,9 +38,6 @@ interface ProductRow {
   image_url: string;
   category: string | null;
   marketplace: string | null;
-  created_at: string;
-  agent_slug: string | null;
-  source_type: "mapping" | "fallback";
   public_href: string;
   direct_amazon_url: string | null;
 }
@@ -160,7 +157,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
   function toPublicCollectionRows(rows: CollectionProductRow[]): ProductRow[] {
     return rows.map((row) => ({
-      ...row, agent_slug: null, source_type: "fallback" as const, created_at: "",
+      id: row.id, asin: row.asin, title: row.title, image_url: row.image_url,
+      category: row.category, marketplace: row.marketplace,
       public_href: `/deals/${row.asin}`,
       direct_amazon_url: productAffiliateHrefs.get(row.id) ?? null,
     }));
@@ -178,7 +176,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     comparisonGroups: comparisonGroups.map(group => ({
       category: group.category,
       products: group.products.map(product => ({
-        ...product,
+        id: product.id, asin: product.asin, title: product.title, image_url: product.image_url,
+        category: product.category, marketplace: product.marketplace,
         public_href: product.agent_slug
           ? buildHomepageProductPath(product.agent_slug, product.marketplace, product.asin)
           : `/deals/${product.asin}`,

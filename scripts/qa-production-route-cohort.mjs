@@ -4,6 +4,28 @@ import { fileURLToPath } from "node:url";
 const ACCOUNT_TAG = process.env.CLOUDFLARE_ACCOUNT_ID || "474078d5f990169d7dadf4e1df83214a";
 const SCRIPT_NAME = process.env.CLOUDFLARE_WORKER_NAME || "dealsrky-bridge";
 const ENDPOINT = "https://api.cloudflare.com/client/v4/accounts/" + ACCOUNT_TAG + "/workers/observability/telemetry/query";
+export const MAX_ROUTE_TELEMETRY_QUERIES = 512;
+export const MIN_ROUTE_TELEMETRY_WINDOW_MS = 1000;
+export function shouldSplitTelemetryWindow(count, start, end) {
+  return Number.isFinite(count) && count >= 50 && end - start > MIN_ROUTE_TELEMETRY_WINDOW_MS;
+}
+
+// A log line is not an invocation. Pick one unambiguous execution summary
+// per invocation ID; never count repeated events as additional requests.
+export function selectInvocationSummary(events) {
+  const candidates = events.filter(event => Number.isFinite(event?.$workers?.cpuTimeMs));
+  if (!candidates.length) return null;
+  const first = candidates[0];
+  const worker = first.$workers;
+  if (candidates.some(event => {
+    const value = event.$workers;
+    return value.cpuTimeMs !== worker.cpuTimeMs ||
+      value.wallTimeMs !== worker.wallTimeMs ||
+      value.scriptVersion?.id !== worker.scriptVersion?.id ||
+      value.eventType !== worker.eventType;
+  })) return null;
+  return candidates.find(event => event.$workers?.event?.response?.status !== undefined) ?? first;
+}
 
 export function requestBodyBytes(request) {
   const value = request?.headers?.["content-length"] ??
@@ -98,14 +120,17 @@ async function main() {
   let calls = 0;
   let truncated = 0;
   let rows = 0;
+  let incomplete = 0, truncatedInvocations = 0, excludedVersion = 0, excludedProbe = 0, duplicateInvocations = 0;
+  const expectedVersion = process.env.EXPECTED_WORKER_VERSION || null;
+  const seen = new Set();
   const groups = new Map();
 
   async function collect(start, end) {
-    if (++calls > 48) throw new Error("Bounded query budget exceeded");
+    if (++calls > MAX_ROUTE_TELEMETRY_QUERIES) throw new Error("Bounded query budget exceeded");
     const body = {
       queryId: "dealsrky-production-route-cohort",
       timeframe: { from: start, to: end },
-      view: "events",
+      view: "invocations",
       parameters: {
         filters: [
           { key: "$workers.scriptName", operation: "eq", type: "string", value: SCRIPT_NAME },
@@ -128,36 +153,57 @@ async function main() {
     if (!response.ok || payload.success === false) {
       throw new Error("Cloudflare route telemetry failed with HTTP " + response.status);
     }
-    const events = payload.result?.events?.events ?? [];
-    if (events.length >= 50 && end - start > 60000) {
+    const invocations = payload.result?.invocations;
+    if (!invocations || typeof invocations !== "object" || Array.isArray(invocations)) {
+      throw new Error("Cloudflare response missing invocation groups");
+    }
+    const entries = Object.entries(invocations);
+    if (shouldSplitTelemetryWindow(entries.length, start, end)) {
       const midpoint = Math.floor((start + end) / 2);
       await collect(start, midpoint);
       await collect(midpoint + 1, end);
       return;
     }
-    if (events.length >= 50) truncated += 1;
+    if (entries.length >= 50) truncated += 1;
 
-    for (const event of events) {
+    for (const [invocationId, events] of entries) {
+      if (seen.has(invocationId)) { duplicateInvocations++; continue; }
+      seen.add(invocationId);
+      const event = Array.isArray(events) ? selectInvocationSummary(events) : null;
+      if (!event) { incomplete++; continue; }
       const worker = event.$workers ?? {};
       const cpuMs = worker.cpuTimeMs;
-      if (!Number.isFinite(cpuMs)) continue;
+      const version = worker.scriptVersion?.id;
+      if (!version) { incomplete++; continue; }
+      if (expectedVersion && version !== expectedVersion) { excludedVersion++; continue; }
       const request = worker.event?.request ?? {};
-      const rawPath = request.path ?? request.url ?? event.$metadata?.requestUrl ?? "";
+      const rawPath = request.url ?? request.path ?? worker.event?.path ?? "";
       if (String(rawPath).includes("__cpuqa") ||
-          String(request.headers?.["user-agent"] ?? "").includes("DealsRkyReleaseQA")) continue;
+          String(request.headers?.["user-agent"] ?? "").includes("DealsRkyReleaseQA")) { excludedProbe++; continue; }
+      if (worker.truncated) truncatedInvocations++;
       const route = classifyProductionRoute(rawPath, worker.eventType);
-      const version = worker.scriptVersion?.id ?? "unknown";
       const key = version + " " + route;
       const group = groups.get(key) ?? {
         version,
         route,
         values: [],
+        wallValues: [],
+        httpStatuses: new Map(),
+        missingOutcomes: 0,
+        missingResponses: 0,
+        truncated: 0,
         errors: 0,
         methods: new Map(),
         bodyBytes: [],
         publicationEligibility: new Map(),
       };
       group.values.push(cpuMs);
+      if (Number.isFinite(worker.wallTimeMs)) group.wallValues.push(worker.wallTimeMs);
+      const status = worker.event?.response?.status;
+      if (Number.isInteger(status)) group.httpStatuses.set(status, (group.httpStatuses.get(status) ?? 0) + 1);
+      else if (worker.eventType === "fetch") group.missingResponses++;
+      if (!worker.outcome) group.missingOutcomes++;
+      if (worker.truncated) group.truncated++;
       const method = String(request.method ?? "unknown").toUpperCase();
       group.methods.set(method, (group.methods.get(method) ?? 0) + 1);
       if (route === "product") {
@@ -173,11 +219,13 @@ async function main() {
     }
   }
 
-  await collect(from, to);
+  // Cloudflare timeframe bounds are inclusive. Keep adjacent windows disjoint.
+  await collect(from, to - 1);
   const results = [...groups.values()].map((group) => {
     const values = group.values.sort((left, right) => left - right);
     const totalCpuMs = values.reduce((total, value) => total + value, 0);
     const bodyBytes = group.bodyBytes.sort((left, right) => left - right);
+    const wall = group.wallValues.sort((left, right) => left - right);
     return {
       version: group.version,
       route: group.route,
@@ -197,6 +245,11 @@ async function main() {
         p50: percentile(bodyBytes, 0.5),
         max: bodyBytes.at(-1),
       } : null,
+      wallMs: wall.length ? { count: wall.length, p50: percentile(wall, 0.5), p95: percentile(wall, 0.95) } : null,
+      httpStatuses: Object.fromEntries(group.httpStatuses),
+      missingOutcomes: group.missingOutcomes,
+      missingResponses: group.missingResponses,
+      truncated: group.truncated,
       errors: group.errors,
     };
   }).sort((left, right) => right.totalCpuMs - left.totalCpuMs);
@@ -220,7 +273,16 @@ async function main() {
     to: new Date(to).toISOString(),
     scriptName: SCRIPT_NAME,
     calls,
+    expectedVersion,
+    source: "workers-observability-invocations",
+    maxQueries: MAX_ROUTE_TELEMETRY_QUERIES,
+    minimumWindowMs: MIN_ROUTE_TELEMETRY_WINDOW_MS,
     truncated,
+    truncatedInvocations,
+    incomplete,
+    excludedVersion,
+    excludedProbe,
+    duplicateInvocations,
     rows,
     totalCpuMs,
     hotspots: routeSummary,

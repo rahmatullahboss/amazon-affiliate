@@ -50,6 +50,13 @@ describe("mobile storefront four-card and viewport contracts", () => {
     );
     expect(amazon).toContain("Amazon");
     expect(amazon).toContain("https://www.amazon.com/dp/B0TEST0000");
+    const tagged = renderToStaticMarkup(
+      createElement(MemoryRouter, null,
+        createElement(ProductCard, { item, href: "/deals/B0TEST0000", primaryHref: "https://www.amazon.com/dp/B0TEST0000?tag=qa-fixture-20", variant: "homepageCompact" }))
+    );
+    expect(tagged).toContain('href="https://www.amazon.com/dp/B0TEST0000?tag=qa-fixture-20"');
+    expect(tagged).toContain('href="/deals/B0TEST0000"');
+    expect(tagged.match(/<a\b/g)).toHaveLength(2);
   });
 
   it("prevents the homepage's single implicit CSS grid track from expanding to its min-content width", () => {

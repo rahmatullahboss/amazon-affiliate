@@ -3,9 +3,21 @@ import {
   classifyProductionRoute,
   classifyProductPublicationEligibility,
   requestBodyBytes,
+  selectInvocationSummary,
+  shouldSplitTelemetryWindow,
 } from "../../scripts/qa-production-route-cohort.mjs";
 
 describe("production route cohort classifier", () => {
+  it("counts one consistent execution summary per invocation and prefers complete response metadata", () => {
+    const summary = { $workers: { cpuTimeMs: 7, wallTimeMs: 20, eventType: "fetch", scriptVersion: { id: "v1" } } };
+    const complete = { $workers: { ...summary.$workers, event: { response: { status: 200 } } } };
+    expect(selectInvocationSummary([summary, complete])).toBe(complete);
+    expect(selectInvocationSummary([summary, { $workers: { ...summary.$workers, cpuTimeMs: 8 } }])).toBeNull();
+    expect(selectInvocationSummary([{ $workers: { outcome: "ok" } }])).toBeNull();
+    expect(shouldSplitTelemetryWindow(50, 0, 1001)).toBe(true);
+    expect(shouldSplitTelemetryWindow(50, 0, 1000)).toBe(false);
+    expect(shouldSplitTelemetryWindow(49, 0, 100000)).toBe(false);
+  });
   it("separates the live sheet webhook from public read API routes", () => {
     expect(classifyProductionRoute("/api/webhooks/sheet-row-sync", "fetch")).toBe("sheet-row-webhook");
     expect(classifyProductionRoute("/api/public/categories", "fetch")).toBe("public-read-categories");

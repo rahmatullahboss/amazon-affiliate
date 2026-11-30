@@ -83,6 +83,101 @@ function memoizedOwnerLookup(
   return pending;
 }
 
+interface VerifiedUnchangedSheetRow extends TrackingOwnerRow {
+  product_title: string;
+  is_adult: number | null;
+  custom_title: string | null;
+  tracking_agent_id: number;
+}
+
+// One transactional read batch proves the existing product and mapping together.
+// Never suppress a requested update or fall back to guessed ownership. Any
+// incomplete row routes the entire batch through the original reconciliation.
+async function syncUnchangedExistingSheetRows(input: {
+  db: D1Database;
+  publicAppUrl?: string;
+  rows: AdminSheetSyncRowInput[];
+}): Promise<AdminSheetSyncRowResult[] | null> {
+  if (input.rows.length === 0 || input.rows.length > 25) return null;
+  const normalized: Array<{
+    row: AdminSheetSyncRowInput;
+    asin: string;
+    marketplace: string;
+    tag: string;
+    customTitle: string | null;
+  }> = [];
+  const seen = new Set<string>();
+  for (const row of input.rows) {
+    const asin = extractAsinFromInput(row.asin);
+    const marketplace = row.marketplace.trim().toUpperCase();
+    if (!asin || !SUPPORTED_MARKETPLACES.has(marketplace) || row.forceUpdateExisting) return null;
+    let tag: string | null;
+    try {
+      tag = normalizeTrackingTag(row.trackingTag);
+      if (!tag || tag !== normalizeTrackingTag(row.previousResolvedTrackingTag)) return null;
+    } catch { return null; }
+    const key = marketplace + ":" + asin;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    normalized.push({ row, asin, marketplace, tag, customTitle: row.customTitle?.trim() || null });
+  }
+  try {
+    // Match the original lookup order: previous owner first, then site-primary
+    // and recency. Product visibility, owner identity and chosen mapping are
+    // evaluated in the same statement, not across separate D1 round trips.
+    const statements = normalized.map(({ asin, marketplace, tag }) => input.db.prepare(`
+      WITH product AS MATERIALIZED (
+        SELECT id,title,is_adult,is_active,status FROM products
+        WHERE asin=?1 AND marketplace=?2 LIMIT 1
+      ), previous_owner AS MATERIALIZED (
+        SELECT t.agent_id FROM tracking_ids t JOIN agents a ON a.id=t.agent_id
+        WHERE t.tag=?3 AND t.marketplace=?2 LIMIT 1
+      )
+      SELECT p.title AS product_title,p.is_adult,ap.custom_title,
+        t.id AS tracking_id,t.tag AS tracking_tag,t.agent_id AS tracking_agent_id,
+        a.id AS agent_id,COALESCE(asa.slug,a.slug) AS agent_slug
+      FROM product p CROSS JOIN previous_owner o
+      CROSS JOIN agent_products ap ON ap.product_id=p.id
+      JOIN tracking_ids t ON t.id=ap.tracking_id
+      JOIN agents a ON a.id=ap.agent_id
+      LEFT JOIN agent_slug_aliases asa ON asa.tracking_id=t.id
+        AND asa.marketplace=t.marketplace AND asa.is_active=1
+      WHERE p.is_active=1 AND p.status='active'
+        AND t.marketplace=?2 AND ap.is_active=1 AND t.is_active=1 AND a.is_active=1
+      ORDER BY CASE WHEN ap.agent_id=o.agent_id THEN 0 ELSE 1 END,
+        CASE WHEN ap.agent_id=o.agent_id THEN 0 ELSE t.is_site_primary END DESC,
+        ap.updated_at DESC,ap.id DESC LIMIT 1
+    `).bind(asin, marketplace, tag));
+    const batch = await input.db.batch<VerifiedUnchangedSheetRow>(statements);
+    if (batch.length !== normalized.length || batch.some(result => !result.success)) return null;
+    const baseUrl = (input.publicAppUrl || "https://dealsrky.com").replace(/\/+$/, "");
+    const results: AdminSheetSyncRowResult[] = [];
+    for (let index=0; index<normalized.length; index++) {
+      const { row, asin, marketplace, customTitle } = normalized[index];
+      const verified = batch[index].results?.[0];
+      if (!verified || verified.custom_title !== customTitle ||
+          verified.tracking_agent_id !== verified.agent_id) return null;
+      const resolvedTrackingTag = normalizeTrackingTag(verified.tracking_tag);
+      if (!resolvedTrackingTag) return null;
+      const prefix = baseUrl + "/" + verified.agent_slug;
+      const suffix = "/" + marketplace.toLowerCase() + "/" + asin;
+      const redirectUrl = baseUrl + "/go/" + verified.agent_slug + suffix;
+      const adult = verified.is_adult === 1;
+      results.push({
+        rowNumber: row.rowNumber, asin, marketplace, status: "existing",
+        productTitle: verified.product_title,
+        bridgePageUrl: adult ? null : prefix + suffix,
+        storefrontUrl: adult ? null : prefix,
+        redirectUrl, orderLink: adult ? redirectUrl : baseUrl + "/deals/" + asin,
+        resolvedTrackingTag, errorMessage: null, syncedAt: new Date().toISOString(),
+      });
+    }
+    return results;
+  } catch {
+    return null;
+  }
+}
+
 export async function syncAdminSheetRows(input: {
   db: D1Database;
   kv: KVNamespace;
@@ -99,6 +194,9 @@ export async function syncAdminSheetRows(input: {
   if (input.rows.length > MAX_ROWS_PER_REQUEST) {
     throw new Error("A maximum of 100 rows can be synced per request.");
   }
+
+  const unchanged = await syncUnchangedExistingSheetRows(input);
+  if (unchanged) return { results: unchanged };
 
   const groupedRows = new Map<
     string,

@@ -31,7 +31,7 @@ describe("admin sheet row sync", () => {
     vi.restoreAllMocks();
   });
 
-  it("reuses one tracking-owner read across a 25-row existing-product batch", async () => {
+  it("proves 25 unchanged rows in one read-only D1 batch", async () => {
     const inserts = Array.from({ length: 25 }, (_, index) => {
       const suffix = String(index + 1).padStart(3, "0");
       const productId = 7001 + index;
@@ -48,11 +48,13 @@ describe("admin sheet row sync", () => {
     await env.DB.batch(inserts);
 
     const preparedSql: string[] = [];
+    const batch = vi.fn((statements: D1PreparedStatement[]) => env.DB.batch(statements));
     const db = {
       prepare(sql: string) {
         preparedSql.push(sql);
         return env.DB.prepare(sql);
       },
+      batch,
     } as unknown as D1Database;
     const kvDelete = vi.fn(async (_key: string) => undefined);
     const rows = Array.from({ length: 25 }, (_, index) => ({
@@ -74,10 +76,29 @@ describe("admin sheet row sync", () => {
 
     expect(result.results).toHaveLength(25);
     expect(result.results.every((row) => row.status === "existing" && row.resolvedTrackingTag === "admin-us-20")).toBe(true);
-    expect(preparedSql.filter((sql) => /WHERE t\.tag = \?/.test(sql))).toHaveLength(1);
-    expect(preparedSql.filter((sql) => /WHERE ap\.product_id = \?/.test(sql))).toHaveLength(25);
-    expect(preparedSql.filter((sql) => /INSERT INTO agent_products/.test(sql))).toHaveLength(25);
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(batch.mock.calls[0][0]).toHaveLength(25);
+    expect(preparedSql).toHaveLength(25);
+    expect(preparedSql.every(sql => sql.startsWith("\n      WITH product AS MATERIALIZED"))).toBe(true);
     expect(kvDelete).not.toHaveBeenCalled();
+
+    // Compare every returned field to the original slow path, excluding only
+    // the intentionally fresh timestamp. A missing batch API forces fallback.
+    const slowDb = { prepare: env.DB.prepare.bind(env.DB) } as unknown as D1Database;
+    const slow = await syncAdminSheetRows({
+      db: slowDb, kv: env.KV, publicAppUrl: "https://dealsrky.com", rows,
+    });
+    const stable = (value: typeof result) => value.results.map(({ syncedAt, ...rest }) => rest);
+    expect(stable(result)).toEqual(stable(slow));
+
+    preparedSql.length = 0;
+    batch.mockClear();
+    const changed = await syncAdminSheetRows({
+      db, kv: env.KV, rows: [{ ...rows[0], customTitle: "Requested new title" }],
+    });
+    expect(changed.results[0].status).toBe("existing");
+    expect(preparedSql.some(sql => sql.includes("INSERT INTO agent_products"))).toBe(true);
+    expect(await env.DB.prepare("SELECT custom_title FROM agent_products WHERE product_id=7001").first("custom_title")).toBe("Requested new title");
   });
 
   it("uses the marketplace site-primary tag when tracking_tag is blank", async () => {

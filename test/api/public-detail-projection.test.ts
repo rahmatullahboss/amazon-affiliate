@@ -1,6 +1,6 @@
 import { describe,it,expect } from "vitest";
 import { env } from "cloudflare:workers";
-import { loader as productLoader } from "../../app/routes/product-detail";
+import { loader as productLoader, meta as productMeta } from "../../app/routes/product-detail";
 import { loader as blogLoader } from "../../app/routes/blog-post";
 import { buildBlogExcerpt, estimateReadingMinutes } from "../../server/services/blog";
 
@@ -18,6 +18,13 @@ describe("public detail projections",()=>{
     expect(result.product).not.toHaveProperty("aplus_images");
     expect(result.availableMarketplaces).toEqual(["US"]);
     expect(new URL(result.amazonUrlsByMarketplace.US).searchParams.get("tag")).toBe("qa-detail-20");
+    const excerpt = (review_content: string | null) =>
+      productMeta({ data: { ...result, product: { ...result.product, review_content } } } as Parameters<typeof productMeta>[0])
+        .find(entry => "name" in entry && entry.name === "description");
+    const original = (review: string) => review.split("\n").map(line => line.trim()).find(line => line && !line.startsWith("•"));
+    const editorial = "\n \t• skip\r\n  First meaningful line  \n" + "Long unrelated body\n".repeat(1000);
+    expect(excerpt(editorial)).toMatchObject({content: original(editorial)});
+    expect(excerpt("\n• only bullets\n ")).toMatchObject({content: expect.stringContaining("Explore Detail QA")});
   });
   it("preserves article content, SEO, CTA metadata, reading time and publication gate without extra DB fields",async()=>{
     const db=env.DB,content="## Original article\n\nThis is the published body.";

@@ -18,7 +18,7 @@ interface CollectionData {
   kind: CollectionKind;
   marketplace: PublicMarketplace;
   available: boolean;
-  products: Array<CollectionProductRow & { amazonHref: string | null }>;
+  products: Array<Pick<CollectionProductRow, "id" | "asin" | "title" | "image_url" | "category" | "marketplace"> & { amazonHref: string | null }>;
 }
 
 export function meta({ data }: Route.MetaArgs) {
@@ -51,7 +51,8 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     marketplace,
     available,
     products: products.map((product) => ({
-      ...product,
+      id: product.id, asin: product.asin, title: product.title, image_url: product.image_url,
+      category: product.category, marketplace: product.marketplace,
       amazonHref: affiliateLinks.get(product.id) ?? null,
     })),
   } satisfies CollectionData;

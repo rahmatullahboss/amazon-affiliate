@@ -22,7 +22,7 @@ describe("homepage visible comparison projection",()=>{
     const oldFeed=await getHomepageFeedRows(db,"US",44);
     const original=buildComparisonGroups(buildHomePageSections({posts:[],products:oldFeed}).primaryProducts);
     const hrefs=await getPublicProductAffiliateHrefs(db,oldFeed);
-    const expected=original.map(group=>({category:group.category,products:group.products.map(product=>({...product,public_href:product.agent_slug?`/${product.agent_slug}/${product.marketplace!.toLowerCase()}/${product.asin}`:`/deals/${product.asin}`,direct_amazon_url:createAmazonAffiliateHref(product.asin,product.marketplace,product.tracking_tag)??hrefs.get(product.id)??null}))}));
+    const expected=original.map(group=>({category:group.category,products:group.products.map(product=>({id:product.id,asin:product.asin,title:product.title,image_url:product.image_url,category:product.category,marketplace:product.marketplace,public_href:product.agent_slug?`/${product.agent_slug}/${product.marketplace!.toLowerCase()}/${product.asin}`:`/deals/${product.asin}`,direct_amazon_url:createAmazonAffiliateHref(product.asin,product.marketplace,product.tracking_tag)??hrefs.get(product.id)??null}))}));
     const result=await loader({request:new Request("https://dealsrky.com/?market=US"),params:{},context:{cloudflare:{env,ctx:{}}}} as Parameters<typeof loader>[0]);
     expect(oldFeed).toHaveLength(44);
     expect(result.comparisonGroups).toEqual(expected);

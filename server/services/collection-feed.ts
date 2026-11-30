@@ -74,7 +74,11 @@ export function prepareCollectionRows(
   let sql: string;
 
   if (kind === "featured") {
-    sql = `SELECT ${select}
+    // Rank narrow ID/rank/date rows before fetching card text and image data.
+    // Preserve the original featured filters and ordering.
+    sql = `WITH ranked AS MATERIALIZED (
+      SELECT p.id, MIN(COALESCE(ap.homepage_rank, 999999)) AS rank,
+        MAX(ap.created_at) AS featured_at
       FROM agent_products ap JOIN products p ON p.id = ap.product_id
       JOIN agents a ON a.id = ap.agent_id
       JOIN tracking_ids t ON t.id = ap.tracking_id
@@ -82,8 +86,11 @@ export function prepareCollectionRows(
         AND ap.show_on_homepage = 1 AND a.is_active = 1 AND t.is_active = 1
         AND ap.created_at >= datetime('now', '-72 hours')
       GROUP BY p.id
-      ORDER BY MIN(COALESCE(ap.homepage_rank, 999999)), MAX(ap.created_at) DESC
-      LIMIT ?`;
+      ORDER BY rank, featured_at DESC
+      LIMIT ?
+    )
+    SELECT ${select} FROM ranked r CROSS JOIN products p ON p.id = r.id
+    ORDER BY r.rank, r.featured_at DESC`;
   } else if (kind === "latest") {
     // These branches are disjoint: any provenance row (including pending,
     // inactive, removed, or stale rows) excludes the product-updated fallback.

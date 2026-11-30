@@ -20,8 +20,19 @@ describe("batched public collection and API parity",()=>{
       const read=(market:string,kind:string)=>collectionLoader({request:new Request("https://dealsrky.com/collections/"+kind+"?market="+market),params:{kind},context:{cloudflare:{env,ctx:{}}}} as Parameters<typeof collectionLoader>[0]);
       for(const market of ["US","CA","UK"])for(const kind of COLLECTION_KINDS){
         const rows=await getCollectionRows(db,market,kind);
+        if(kind==="featured"){
+          // Compare against the original wide-row aggregate and ordering.
+          const old=await db.prepare(`SELECT p.id,p.asin,p.title,p.image_url,p.category,p.marketplace
+            FROM agent_products ap JOIN products p ON p.id=ap.product_id
+            JOIN agents a ON a.id=ap.agent_id JOIN tracking_ids t ON t.id=ap.tracking_id
+            WHERE p.is_active=1 AND p.status='active' AND p.is_adult=0 AND p.marketplace=?
+              AND ap.is_active=1 AND ap.show_on_homepage=1 AND a.is_active=1 AND t.is_active=1
+              AND ap.created_at >= datetime('now','-72 hours')
+            GROUP BY p.id ORDER BY MIN(COALESCE(ap.homepage_rank,999999)),MAX(ap.created_at) DESC LIMIT 30`).bind(market).all();
+          expect(rows).toEqual(old.results);
+        }
         const hrefs=await getPublicProductAffiliateHrefs(db,rows);
-        expect(await read(market,kind)).toEqual({kind,marketplace:market,available:true,products:rows.map(row=>({...row,amazonHref:hrefs.get(row.id)??null}))});
+        expect(await read(market,kind)).toEqual({kind,marketplace:market,available:true,products:rows.map(row=>({id:row.id,asin:row.asin,title:row.title,image_url:row.image_url,category:row.category,marketplace:row.marketplace,amazonHref:hrefs.get(row.id)??null}))});
       }
       const us=await read("US","featured");
       expect(us.products.map(row=>row.amazonHref)).toEqual(["https://www.amazon.com/dp/A000000001?tag=valid-us-20","https://www.amazon.com/dp/A000000002?tag=valid-us-20"]);

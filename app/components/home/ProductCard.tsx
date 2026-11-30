@@ -40,6 +40,11 @@ export function ProductCard({
   const primaryUrl = primaryHref || url;
 
   if (variant === "homepageCompact") {
+    // Generated retail URLs are external documents, not router destinations.
+    // Restrict the fast path to the exact supported affiliate URL shape.
+    const externalAmazon = /^https:\/\/www\.amazon\.(?:com|ca|co\.uk|de|it|fr|es)\/dp\/[A-Z0-9]{10}\?tag=[a-z0-9][a-z0-9_-]{1,79}$/i.test(primaryUrl);
+    const ctaClassName = "pc-compact-cta hover:bg-primary-hover sm:rounded-full sm:px-4 sm:py-2 sm:text-sm";
+    const ctaContent = <><span className="sm:hidden">{primaryHref ? "Amazon" : "Details"}</span><span className="hidden sm:inline">{primaryCtaLabel}</span></>;
     return (
       <article className="group pc-compact-outer hover:-translate-y-0.5 hover:shadow-[0_20px_60px_-30px_rgba(11,128,128,0.35)] sm:rounded-[1.5rem] sm:p-4">
         <div className="pc-compact-head sm:mb-3 sm:gap-3">
@@ -75,12 +80,9 @@ export function ProductCard({
         ) : null}
 
         <div className="pc-compact-actions sm:mt-4 sm:gap-3 sm:pt-0">
-          <Link
-            to={primaryUrl}
-            className="pc-compact-cta hover:bg-primary-hover sm:rounded-full sm:px-4 sm:py-2 sm:text-sm"
-          >
-            <span className="sm:hidden">{primaryHref ? "Amazon" : "Details"}</span><span className="hidden sm:inline">{primaryCtaLabel}</span>
-          </Link>
+          {externalAmazon
+            ? <a href={primaryUrl} className={ctaClassName}>{ctaContent}</a>
+            : <Link to={primaryUrl} className={ctaClassName}>{ctaContent}</Link>}
           {secondaryCtaLabel ? (
             <Link
               to={url}

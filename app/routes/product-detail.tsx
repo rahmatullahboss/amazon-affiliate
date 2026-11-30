@@ -50,13 +50,17 @@ interface ProductDetailData {
 }
 
 function buildEditorialExcerpt(reviewContent: string | null, title: string): string {
-  const firstMeaningfulLine = reviewContent
-    ?.split("\n")
-    .map((line) => line.trim())
-    .find((line) => line.length > 0 && !line.startsWith("•"));
-
-  if (firstMeaningfulLine) {
-    return firstMeaningfulLine;
+  // SEO needs only the first non-bullet line. Avoid splitting and trimming
+  // the entire editorial body (which can be large).
+  if (reviewContent) {
+    let start = 0;
+    while (start < reviewContent.length) {
+      const end = reviewContent.indexOf("\n", start);
+      const line = reviewContent.slice(start, end === -1 ? undefined : end).trim();
+      if (line && !line.startsWith("•")) return line;
+      if (end === -1) break;
+      start = end + 1;
+    }
   }
 
   return `Explore ${title} and continue to the final retailer page for the latest price, delivery details, and checkout.`;
