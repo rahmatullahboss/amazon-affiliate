@@ -21,7 +21,7 @@ import {
 } from "../utils/marketplace";
 import { PUBLIC_BLOG_CARD_COLUMNS, toPublicBlogCard, type PublicBlogCardRow } from "../../server/services/public-blog-card";
 import { createAmazonAffiliateHref } from "../../server/services/public-product-affiliate";
-import { getHomepageFeedRows } from "../../server/services/homepage-feed";
+import { prepareHomepageMappingRows, getHomepageFallbackRows, type HomepageFeedRow } from "../../server/services/homepage-feed";
 import { prepareAllProductRows, getLatestCollectionResult, prepareCollectionRows, LATEST_UNAVAILABLE_MESSAGE, type CollectionProductRow } from "../../server/services/collection-feed";
 import {
   buildComparisonGroups,
@@ -121,12 +121,16 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     ),
     prepareAllProductRows(env.DB, selectedMarketplace, 6, true),
     prepareCollectionRows(env.DB, selectedMarketplace, "top-10", 6, true),
+    prepareHomepageMappingRows(env.DB, selectedMarketplace, 30, true),
   ]);
-  const [productsResult, metadataResults, { rows: latestRows, available: latestAvailable }] = await Promise.all([
-    getHomepageFeedRows(env.DB, selectedMarketplace, 30, true),
+  const [metadataResults, { rows: latestRows, available: latestAvailable }] = await Promise.all([
     metadata,
     getLatestCollectionResult(env.DB, selectedMarketplace, 6, true),
   ]);
+  const mappedProducts = (metadataResults[5] as D1Result<HomepageFeedRow>).results ?? [];
+  const productsResult = mappedProducts.length > 0
+    ? mappedProducts
+    : await getHomepageFallbackRows(env.DB, selectedMarketplace, 30, true);
   const allRows = (metadataResults[3] as D1Result<CollectionProductRow>).results ?? [];
   const topRows = (metadataResults[4] as D1Result<CollectionProductRow>).results ?? [];
   const postsResult = metadataResults[0] as D1Result<PublicBlogCardRow>;

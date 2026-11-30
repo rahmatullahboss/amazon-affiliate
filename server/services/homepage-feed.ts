@@ -16,14 +16,14 @@ export interface HomepageFeedRow {
   source_type: "mapping" | "fallback";
 }
 
-export async function getHomepageFeedRows(
+// Expose the mandatory mapping read for the homepage metadata batch.
+export function prepareHomepageMappingRows(
   db: D1Database,
   marketplace: string,
   limit: number,
   includeAffiliate = false
-): Promise<HomepageFeedRow[]> {
-  const mappingResults = await db
-    .prepare(
+): D1PreparedStatement {
+  return db.prepare(
       `SELECT
          p.id,
          p.asin,
@@ -54,13 +54,15 @@ export async function getHomepageFeedRows(
        ORDER BY COALESCE(ap.homepage_rank, 999999) ASC, ap.created_at DESC
        LIMIT ?`
     )
-    .bind(marketplace, marketplace, limit)
-    .all<HomepageFeedRow>();
+    .bind(marketplace, marketplace, limit);
+}
 
-  if ((mappingResults.results ?? []).length > 0) {
-    return mappingResults.results ?? [];
-  }
-
+export async function getHomepageFallbackRows(
+  db: D1Database,
+  marketplace: string,
+  limit: number,
+  includeAffiliate = false
+): Promise<HomepageFeedRow[]> {
   const fallbackResults = await db
     .prepare(
       `SELECT
@@ -89,4 +91,14 @@ export async function getHomepageFeedRows(
     .all<HomepageFeedRow>();
 
   return fallbackResults.results ?? [];
+}
+
+export async function getHomepageFeedRows(
+  db: D1Database,
+  marketplace: string,
+  limit: number,
+  includeAffiliate = false
+): Promise<HomepageFeedRow[]> {
+  const { results } = await prepareHomepageMappingRows(db, marketplace, limit, includeAffiliate).all<HomepageFeedRow>();
+  return results.length ? results : getHomepageFallbackRows(db, marketplace, limit, includeAffiliate);
 }
