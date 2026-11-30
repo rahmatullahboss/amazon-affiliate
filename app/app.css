@@ -48,6 +48,15 @@
   .pc-standard-actions { @apply mt-5 flex items-center gap-1 pt-1; }
   .pc-standard-cta { @apply text-sm font-semibold text-primary; }
 
+  /* Repeated homepage row and comparison attributes are shared, not re-encoded per item. */
+  .hp-row-card { @apply min-w-0 shrink-0 basis-[calc((100%-1.5rem)/4)] snap-start sm:basis-[calc((100%-2.25rem)/4)] xl:basis-[calc((100%-3.75rem)/6)]; }
+  .hp-comparison-row { @apply grid gap-4 px-5 py-4 md:grid-cols-[88px_minmax(0,1fr)_auto]; }
+  .hp-comparison-image { @apply flex h-20 w-20 items-center justify-center rounded-2xl bg-[#f5f8f8] p-3; }
+  .hp-comparison-label { @apply text-xs font-bold uppercase tracking-[0.22em] text-gray-400; }
+  .hp-comparison-title { @apply mt-2 text-base font-semibold text-gray-900; }
+  .hp-comparison-copy { @apply mt-2 text-sm leading-6 text-gray-600; }
+  .hp-comparison-cta { @apply inline-flex items-center justify-center rounded-full bg-primary px-4 py-2 text-sm font-bold text-white transition-colors; }
+
   .admin-dark {
     background: #0a0a0f;
     color: #f0f0f5;

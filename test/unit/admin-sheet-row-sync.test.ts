@@ -31,8 +31,8 @@ describe("admin sheet row sync", () => {
     vi.restoreAllMocks();
   });
 
-  it("proves 25 unchanged rows in one read-only D1 batch", async () => {
-    const inserts = Array.from({ length: 25 }, (_, index) => {
+  it("proves 100 unchanged rows in one set-oriented read-only D1 batch", async () => {
+    const inserts = Array.from({ length: 100 }, (_, index) => {
       const suffix = String(index + 1).padStart(3, "0");
       const productId = 7001 + index;
       const asin = "B0BATCH" + suffix;
@@ -45,8 +45,15 @@ describe("admin sheet row sync", () => {
         ).bind(productId, 5001),
       ];
     }).flat();
-    await env.DB.batch(inserts);
+    for(let offset=0;offset<inserts.length;offset+=50) await env.DB.batch(inserts.slice(offset,offset+50));
 
+    // A competing active non-primary owner must win only when the last
+    // confirmed tag or fallback slug identifies that owner.
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO agents(id,slug,name,is_active) VALUES(502,'alternate-sheet','Alternate',1)"),
+      env.DB.prepare("INSERT INTO tracking_ids(id,agent_id,tag,marketplace,is_active,is_site_primary) VALUES(5004,502,'alternate-us-20','US',1,0)"),
+      env.DB.prepare("INSERT INTO agent_products(agent_id,product_id,tracking_id,custom_title,is_active) VALUES(502,7001,5004,NULL,1),(502,7002,5004,NULL,1),(502,7004,5004,NULL,1)")
+    ]);
     const preparedSql: string[] = [];
     const batch = vi.fn((statements: D1PreparedStatement[]) => env.DB.batch(statements));
     const db = {
@@ -57,16 +64,19 @@ describe("admin sheet row sync", () => {
       batch,
     } as unknown as D1Database;
     const kvDelete = vi.fn(async (_key: string) => undefined);
-    const rows = Array.from({ length: 25 }, (_, index) => ({
+    const rows = Array.from({ length: 100 }, (_, index) => ({
       rowNumber: index + 2,
       asin: "B0BATCH" + String(index + 1).padStart(3, "0"),
       marketplace: "US",
-      trackingTag: "admin-us-20",
-      previousResolvedTrackingTag: "admin-us-20",
-      previousAgentSlug: "adminsheet",
+      trackingTag: index%4===0 ? "admin-us-20" : null,
+      previousResolvedTrackingTag: index%4===0 ? "admin-us-20" : index%4===1 ? "missing-us-20" : null,
+      previousAgentSlug: index%4===3 ? null : "adminsheet",
       customTitle: null,
     }));
 
+    rows[0].trackingTag = "alternate-us-20";
+    rows[0].previousResolvedTrackingTag = "alternate-us-20";
+    rows[1].previousAgentSlug = "alternate-sheet";
     const result = await syncAdminSheetRows({
       db,
       kv: { delete: kvDelete } as unknown as KVNamespace,
@@ -74,12 +84,12 @@ describe("admin sheet row sync", () => {
       rows,
     });
 
-    expect(result.results).toHaveLength(25);
-    expect(result.results.every((row) => row.status === "existing" && row.resolvedTrackingTag === "admin-us-20")).toBe(true);
+    expect(result.results).toHaveLength(100);
+    expect(result.results.every((row,index) => row.status === "existing" && row.resolvedTrackingTag === (index<2 ? "alternate-us-20" : "admin-us-20"))).toBe(true);
     expect(batch).toHaveBeenCalledTimes(1);
-    expect(batch.mock.calls[0][0]).toHaveLength(25);
-    expect(preparedSql).toHaveLength(25);
-    expect(preparedSql.every(sql => sql.startsWith("\n      WITH product AS MATERIALIZED"))).toBe(true);
+    expect(batch.mock.calls[0][0]).toHaveLength(1);
+    expect(preparedSql).toHaveLength(1);
+    expect(preparedSql.every(sql => sql.startsWith("\n      WITH incoming AS MATERIALIZED"))).toBe(true);
     expect(kvDelete).not.toHaveBeenCalled();
 
     // Compare every returned field to the original slow path, excluding only
@@ -98,7 +108,7 @@ describe("admin sheet row sync", () => {
     });
     expect(changed.results[0].status).toBe("existing");
     expect(preparedSql.some(sql => sql.includes("INSERT INTO agent_products"))).toBe(true);
-    expect(await env.DB.prepare("SELECT custom_title FROM agent_products WHERE product_id=7001").first("custom_title")).toBe("Requested new title");
+    expect(await env.DB.prepare("SELECT custom_title FROM agent_products WHERE product_id=7001 AND agent_id=502").first("custom_title")).toBe("Requested new title");
   });
 
   it("uses the marketplace site-primary tag when tracking_tag is blank", async () => {

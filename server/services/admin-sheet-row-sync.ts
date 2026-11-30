@@ -98,12 +98,13 @@ async function syncUnchangedExistingSheetRows(input: {
   publicAppUrl?: string;
   rows: AdminSheetSyncRowInput[];
 }): Promise<AdminSheetSyncRowResult[] | null> {
-  if (input.rows.length === 0 || input.rows.length > 25) return null;
+  if (input.rows.length === 0 || input.rows.length > MAX_ROWS_PER_REQUEST) return null;
   const normalized: Array<{
     row: AdminSheetSyncRowInput;
     asin: string;
     marketplace: string;
-    tag: string;
+    previousTag: string | null;
+    previousSlug: string | null;
     customTitle: string | null;
   }> = [];
   const seen = new Set<string>();
@@ -111,51 +112,68 @@ async function syncUnchangedExistingSheetRows(input: {
     const asin = extractAsinFromInput(row.asin);
     const marketplace = row.marketplace.trim().toUpperCase();
     if (!asin || !SUPPORTED_MARKETPLACES.has(marketplace) || row.forceUpdateExisting) return null;
-    let tag: string | null;
+    let previousTag: string | null;
     try {
-      tag = normalizeTrackingTag(row.trackingTag);
-      if (!tag || tag !== normalizeTrackingTag(row.previousResolvedTrackingTag)) return null;
+      const requestedTag = normalizeTrackingTag(row.trackingTag);
+      previousTag = normalizeTrackingTag(row.previousResolvedTrackingTag);
+      if (requestedTag !== null && requestedTag !== previousTag) return null;
     } catch { return null; }
     const key = marketplace + ":" + asin;
     if (seen.has(key)) return null;
     seen.add(key);
-    normalized.push({ row, asin, marketplace, tag, customTitle: row.customTitle?.trim() || null });
+    normalized.push({ row, asin, marketplace, previousTag, previousSlug: normalizeAgentSlug(row.previousAgentSlug), customTitle: row.customTitle?.trim() || null });
   }
   try {
     // Match the original lookup order: previous owner first, then site-primary
     // and recency. Product visibility, owner identity and chosen mapping are
     // evaluated in the same statement, not across separate D1 round trips.
-    const statements = normalized.map(({ asin, marketplace, tag }) => input.db.prepare(`
-      WITH product AS MATERIALIZED (
-        SELECT id,title,is_adult,is_active,status FROM products
-        WHERE asin=?1 AND marketplace=?2 LIMIT 1
-      ), previous_owner AS MATERIALIZED (
-        SELECT t.agent_id FROM tracking_ids t JOIN agents a ON a.id=t.agent_id
-        WHERE t.tag=?3 AND t.marketplace=?2 LIMIT 1
+    const payload = JSON.stringify(normalized.map(({ asin, marketplace, previousTag, previousSlug }) => [asin, marketplace, previousTag, previousSlug]));
+    const statement = input.db.prepare(`
+      WITH incoming AS MATERIALIZED (
+        SELECT CAST(key AS INTEGER) AS idx,
+          json_extract(value,'$[0]') AS asin,json_extract(value,'$[1]') AS market,
+          json_extract(value,'$[2]') AS previous_tag,json_extract(value,'$[3]') AS previous_slug
+        FROM json_each(?1)
+      ), visible AS MATERIALIZED (
+        SELECT i.idx,i.market,p.id,p.title,p.is_adult,
+          COALESCE(
+            (SELECT t.agent_id FROM tracking_ids t JOIN agents a ON a.id=t.agent_id
+             WHERE t.tag=i.previous_tag AND t.marketplace=i.market LIMIT 1),
+            (SELECT a.id FROM agents a WHERE a.slug=i.previous_slug LIMIT 1)
+          ) AS previous_agent
+        FROM incoming i CROSS JOIN products p
+        WHERE p.asin=i.asin AND p.marketplace=i.market
+          AND p.is_active=1 AND p.status='active'
+      ), chosen AS MATERIALIZED (
+        SELECT p.*,ap.id AS mapping_id,
+          ROW_NUMBER() OVER (PARTITION BY p.idx ORDER BY
+             CASE WHEN ap.agent_id=p.previous_agent THEN 0 ELSE 1 END,
+             CASE WHEN ap.agent_id=p.previous_agent THEN 0 ELSE t.is_site_primary END DESC,
+             ap.updated_at DESC,ap.id DESC) AS rank
+        FROM visible p CROSS JOIN agent_products ap ON ap.product_id=p.id
+        JOIN tracking_ids t ON t.id=ap.tracking_id
+        JOIN agents a ON a.id=ap.agent_id
+        WHERE t.marketplace=p.market AND ap.is_active=1 AND t.is_active=1 AND a.is_active=1
       )
-      SELECT p.title AS product_title,p.is_adult,ap.custom_title,
+      SELECT p.idx,p.title AS product_title,p.is_adult,ap.custom_title,
         t.id AS tracking_id,t.tag AS tracking_tag,t.agent_id AS tracking_agent_id,
         a.id AS agent_id,COALESCE(asa.slug,a.slug) AS agent_slug
-      FROM product p CROSS JOIN previous_owner o
-      CROSS JOIN agent_products ap ON ap.product_id=p.id
+      FROM chosen p
+      JOIN agent_products ap ON ap.id=p.mapping_id
       JOIN tracking_ids t ON t.id=ap.tracking_id
       JOIN agents a ON a.id=ap.agent_id
       LEFT JOIN agent_slug_aliases asa ON asa.tracking_id=t.id
         AND asa.marketplace=t.marketplace AND asa.is_active=1
-      WHERE p.is_active=1 AND p.status='active'
-        AND t.marketplace=?2 AND ap.is_active=1 AND t.is_active=1 AND a.is_active=1
-      ORDER BY CASE WHEN ap.agent_id=o.agent_id THEN 0 ELSE 1 END,
-        CASE WHEN ap.agent_id=o.agent_id THEN 0 ELSE t.is_site_primary END DESC,
-        ap.updated_at DESC,ap.id DESC LIMIT 1
-    `).bind(asin, marketplace, tag));
-    const batch = await input.db.batch<VerifiedUnchangedSheetRow>(statements);
-    if (batch.length !== normalized.length || batch.some(result => !result.success)) return null;
+      WHERE p.rank=1 ORDER BY p.idx
+    `).bind(payload);
+    const [verifiedRows] = await input.db.batch<VerifiedUnchangedSheetRow & { idx: number }>([statement]);
+    if (!verifiedRows?.success || verifiedRows.results.length !== normalized.length) return null;
     const baseUrl = (input.publicAppUrl || "https://dealsrky.com").replace(/\/+$/, "");
     const results: AdminSheetSyncRowResult[] = [];
     for (let index=0; index<normalized.length; index++) {
       const { row, asin, marketplace, customTitle } = normalized[index];
-      const verified = batch[index].results?.[0];
-      if (!verified || verified.custom_title !== customTitle ||
+      const verified = verifiedRows.results[index];
+      if (!verified || verified.idx !== index || verified.custom_title !== customTitle ||
           verified.tracking_agent_id !== verified.agent_id) return null;
       const resolvedTrackingTag = normalizeTrackingTag(verified.tracking_tag);
       if (!resolvedTrackingTag) return null;

@@ -324,7 +324,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                       {row.products.map((product) => (
                         <div
                           key={`${row.key}-${product.id}`}
-                          className="min-w-0 shrink-0 basis-[calc((100%-1.5rem)/4)] snap-start sm:basis-[calc((100%-2.25rem)/4)] xl:basis-[calc((100%-3.75rem)/6)]"
+                          className="hp-row-card"
                         >
                           <ProductCard
                             item={product}
@@ -391,9 +391,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                         {group.products.map((product, index) => (
                           <div
                             key={`${group.category}-${product.asin}`}
-                            className="grid gap-4 px-5 py-4 md:grid-cols-[88px_minmax(0,1fr)_auto]"
+                            className="hp-comparison-row"
                           >
-                            <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-[#f5f8f8] p-3">
+                            <div className="hp-comparison-image">
                               <img
                                 src={product.image_url}
                                 alt={product.title || product.asin}
@@ -402,20 +402,20 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                               />
                             </div>
                             <div>
-                              <p className="text-xs font-bold uppercase tracking-[0.22em] text-gray-400">
+                              <p className="hp-comparison-label">
                                 Product Image
                               </p>
-                              <h4 className="mt-2 text-base font-semibold text-gray-900">
+                              <h4 className="hp-comparison-title">
                                 {product.title}
                               </h4>
-                              <p className="mt-2 text-sm leading-6 text-gray-600">
+                              <p className="hp-comparison-copy">
                                 {getHomepageKeywordLabel(product.category, product.title || product.asin, index)}
                               </p>
                             </div>
                             <div className="flex items-center">
                               <Link
                                 to={product.direct_amazon_url || product.public_href}
-                                className="inline-flex items-center justify-center rounded-full bg-primary px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary-hover"
+                                className="hp-comparison-cta hover:bg-primary-hover"
                               >
                                 View on Amazon
                               </Link>

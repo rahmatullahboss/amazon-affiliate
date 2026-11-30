@@ -70,6 +70,15 @@ test("homepage keeps header channels and hides only footer channels across clien
 });
 
 test("compact and standard card CSS preserves responsive computed styles and internal navigation", async ({page,isMobile}) => {
+  await page.goto("/?market=US");
+  const homeCard=page.locator(".hp-row-card").first();
+  await expect(homeCard).toBeVisible();
+  const homeStyle=await homeCard.evaluate(el=>{
+    const s=getComputedStyle(el);
+    return {minWidth:s.minWidth,shrink:s.flexShrink,basis:s.flexBasis,snap:s.scrollSnapAlign};
+  });
+  expect(homeStyle).toMatchObject({minWidth:"0px",shrink:"0",snap:"start"});
+  expect(homeStyle.basis).not.toBe("auto");
   await page.goto("/deals?market=US");
   const card=page.locator("article.pc-compact-outer").first();
   await expect(card).toBeVisible();
