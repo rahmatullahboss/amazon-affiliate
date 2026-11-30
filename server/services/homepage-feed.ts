@@ -1,3 +1,5 @@
+import { PUBLIC_AFFILIATE_TAG_SQL, VALID_PROJECTED_TAG } from "./public-product-affiliate";
+
 export interface HomepageFeedRow {
   id: number;
   asin: string;
@@ -9,6 +11,7 @@ export interface HomepageFeedRow {
   agent_slug: string | null;
   agent_name: string | null;
   tracking_tag: string | null;
+  resolved_tracking_tag?: string | null;
   show_on_homepage: number;
   source_type: "mapping" | "fallback";
 }
@@ -16,7 +19,8 @@ export interface HomepageFeedRow {
 export async function getHomepageFeedRows(
   db: D1Database,
   marketplace: string,
-  limit: number
+  limit: number,
+  includeAffiliate = false
 ): Promise<HomepageFeedRow[]> {
   const mappingResults = await db
     .prepare(
@@ -33,6 +37,7 @@ export async function getHomepageFeedRows(
          t.tag as tracking_tag,
          ap.show_on_homepage,
          'mapping' as source_type
+         ${includeAffiliate ? ", CASE WHEN " + VALID_PROJECTED_TAG + " THEN NULL ELSE " + PUBLIC_AFFILIATE_TAG_SQL + " END AS resolved_tracking_tag" : ""}
        FROM agent_products ap INDEXED BY idx_agent_products_homepage_rank
        JOIN products p ON p.id = ap.product_id
        JOIN agents a ON a.id = ap.agent_id
@@ -71,6 +76,7 @@ export async function getHomepageFeedRows(
          NULL as tracking_tag,
          0 as show_on_homepage,
          'fallback' as source_type
+         ${includeAffiliate ? ", " + PUBLIC_AFFILIATE_TAG_SQL + " AS resolved_tracking_tag" : ""}
        FROM products p
        WHERE p.is_active = 1
          AND p.status = 'active'

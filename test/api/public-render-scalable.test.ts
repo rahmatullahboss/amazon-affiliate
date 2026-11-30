@@ -73,6 +73,44 @@ describe("native scalable publication",()=>{
     await db.prepare("UPDATE products SET title='Changed tail' WHERE id=204715").run();
     expect(await readPublishedProduct({...input,request:req(4715)})).toBeUndefined();
   },60000);
+  it("bounds concurrent publication and leaves unstarted rows due after the deadline",async()=>{
+    const db=env.DB,bucket=env.PUBLICATION_SNAPSHOTS,version="scale-concurrent-qa";
+    const paths=[path(100),path(101),path(102),path(103)];
+    const now=Date.now();
+    await db.prepare("UPDATE public_render_publication SET next_check_at=?").bind(now+86400000).run();
+    await db.batch(paths.map(p=>db.prepare("UPDATE public_render_publication SET next_check_at=-1 WHERE path=?").bind(p)));
+    // Skip sweep requeueing for this intentionally controlled queue fixture.
+    await scanPublicationChanges(db,version,now,512);
+    await db.prepare("UPDATE public_render_publication SET next_check_at=?").bind(now+86400000).run();
+    await db.batch(paths.map(p=>db.prepare("UPDATE public_render_publication SET next_check_at=-1 WHERE path=?").bind(p)));
+    let active=0,peak=0,started=0;
+    const startedTwo = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const deadline=now+5000;
+    const options={
+      db,bucket,version,origin,limit:4,concurrency:2,deadline,
+      render:async request=>{
+        active++;peak=Math.max(peak,active);started++;
+        if(started===2)startedTwo.resolve();
+        await release.promise;
+        active--;
+        return html(new URL(request.url).pathname);
+      },
+    };
+    const run=publishProductBatch(options);
+    await startedTwo.promise;
+    expect(peak).toBe(2);
+    // Simulate crossing the callback deadline while both in-flight rows drain.
+    options.deadline=Date.now()-1;
+    release.resolve();
+    expect(await run).toMatchObject({checked:2,generated:2,failed:0});
+    expect(started).toBe(2);
+    for(const pending of paths.slice(2)){
+      expect(await db.prepare("SELECT next_check_at FROM public_render_publication WHERE path=?").bind(pending).first("next_check_at")).toBe(-1);
+    }
+    const expired=await publishProductBatch({db,bucket,version,origin,limit:2,concurrency:2,deadline:Date.now()-1,render:async()=>{throw Error("must not render");}});
+    expect(expired.checked).toBe(0);
+  },15000);
   it("excludes overlapping scheduler invocations and recovers expired leases",async()=>{
     const db=env.DB;
     let release!:()=>void,started!:()=>void;

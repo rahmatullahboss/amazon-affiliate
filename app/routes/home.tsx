@@ -19,7 +19,7 @@ import {
   type PublicMarketplace,
 } from "../utils/marketplace";
 import { PUBLIC_BLOG_CARD_COLUMNS, toPublicBlogCard, type PublicBlogCardRow } from "../../server/services/public-blog-card";
-import { createAmazonAffiliateHref, getPublicProductAffiliateHrefs } from "../../server/services/public-product-affiliate";
+import { createAmazonAffiliateHref } from "../../server/services/public-product-affiliate";
 import { getHomepageFeedRows } from "../../server/services/homepage-feed";
 import { prepareAllProductRows, getLatestCollectionResult, prepareCollectionRows, LATEST_UNAVAILABLE_MESSAGE, type CollectionProductRow } from "../../server/services/collection-feed";
 import {
@@ -118,13 +118,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
        WHERE id = 1
        LIMIT 1`
     ),
-    prepareAllProductRows(env.DB, selectedMarketplace, 6),
-    prepareCollectionRows(env.DB, selectedMarketplace, "top-10", 6),
+    prepareAllProductRows(env.DB, selectedMarketplace, 6, true),
+    prepareCollectionRows(env.DB, selectedMarketplace, "top-10", 6, true),
   ]);
   const [productsResult, metadataResults, { rows: latestRows, available: latestAvailable }] = await Promise.all([
-    getHomepageFeedRows(env.DB, selectedMarketplace, 30),
+    getHomepageFeedRows(env.DB, selectedMarketplace, 30, true),
     metadata,
-    getLatestCollectionResult(env.DB, selectedMarketplace, 6),
+    getLatestCollectionResult(env.DB, selectedMarketplace, 6, true),
   ]);
   const allRows = (metadataResults[3] as D1Result<CollectionProductRow>).results ?? [];
   const topRows = (metadataResults[4] as D1Result<CollectionProductRow>).results ?? [];
@@ -140,27 +140,16 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   // Preserve the existing first-30 comparison selection. The other feed rows
   // are not rendered anywhere; avoid resolving or serializing those products.
   const comparisonGroups = buildComparisonGroups(productsResult.slice(0, 30));
-  const comparisonProducts = comparisonGroups.flatMap(group => group.products);
   const visibleTopRows = topRows.slice(0, 6);
-  // Comparison rows already carry the approved mapping selected by the
-  // homepage feed. Only resolve fallback links for those without a valid
-  // direct URL; collection rows still need their independent resolver.
-  const comparisonDirectHrefs = new Map(comparisonProducts.map(product => [
-    product, createAmazonAffiliateHref(product.asin, product.marketplace, product.tracking_tag),
-  ]));
-  const productAffiliateHrefs = await getPublicProductAffiliateHrefs(
-    env.DB, [
-      ...comparisonProducts.filter(product => !comparisonDirectHrefs.get(product)),
-      ...allRows, ...visibleTopRows, ...latestRows,
-    ]
-  );
+  // Feed mapping preference and its validated fallback are selected in
+  // the source read, not a second round of queries over the visible cards.
 
   function toPublicCollectionRows(rows: CollectionProductRow[]): ProductRow[] {
     return rows.map((row) => ({
       id: row.id, asin: row.asin, title: row.title, image_url: row.image_url,
       category: row.category, marketplace: row.marketplace,
       public_href: `/deals/${row.asin}`,
-      direct_amazon_url: productAffiliateHrefs.get(row.id) ?? null,
+      direct_amazon_url: createAmazonAffiliateHref(row.asin, row.marketplace, row.tracking_tag),
     }));
   }
 
@@ -181,7 +170,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         public_href: product.agent_slug
           ? buildHomepageProductPath(product.agent_slug, product.marketplace, product.asin)
           : `/deals/${product.asin}`,
-        direct_amazon_url: comparisonDirectHrefs.get(product) ?? productAffiliateHrefs.get(product.id) ?? null,
+        direct_amazon_url: createAmazonAffiliateHref(product.asin, product.marketplace, product.tracking_tag)
+          ?? createAmazonAffiliateHref(product.asin, product.marketplace, product.resolved_tracking_tag),
       })),
     })),
     posts,

@@ -124,6 +124,9 @@ async function main() {
   const expectedVersion = process.env.EXPECTED_WORKER_VERSION || null;
   const seen = new Set();
   const groups = new Map();
+  const collectHotPaths = process.argv.includes("--hot-paths");
+  if (collectHotPaths && !expectedVersion) throw new Error("Hot-path planning requires EXPECTED_WORKER_VERSION");
+  const hotPaths = new Map();
 
   async function collect(start, end) {
     if (++calls > MAX_ROUTE_TELEMETRY_QUERIES) throw new Error("Bounded query budget exceeded");
@@ -207,8 +210,22 @@ async function main() {
       const method = String(request.method ?? "unknown").toUpperCase();
       group.methods.set(method, (group.methods.get(method) ?? 0) + 1);
       if (route === "product") {
-        for (const reason of classifyProductPublicationEligibility(rawPath, method, request.headers)) {
+        const reasons = classifyProductPublicationEligibility(rawPath, method, request.headers);
+        for (const reason of reasons) {
           group.publicationEligibility.set(reason, (group.publicationEligibility.get(reason) ?? 0) + 1);
+        }
+        // Opt-in aggregate of public document URLs only; never retain headers,
+        // arbitrary queries, cookies, IP addresses or individual event IDs.
+        if (collectHotPaths && reasons.length === 1 && reasons[0] === "eligible" &&
+            status === 200 && worker.outcome === "ok" && !worker.truncated) {
+          const url = new URL(rawPath, "https://dealsrky.com");
+          if (url.origin === "https://dealsrky.com") {
+            const path = url.pathname + url.search;
+            const entry = hotPaths.get(path) ?? { path, requests: 0, totalCpuMs: 0 };
+            entry.requests++;
+            entry.totalCpuMs += cpuMs;
+            hotPaths.set(path, entry);
+          }
         }
       }
       const bodyBytes = requestBodyBytes(request);
@@ -287,6 +304,7 @@ async function main() {
     totalCpuMs,
     hotspots: routeSummary,
     results,
+    ...(collectHotPaths ? { hotPaths: [...hotPaths.values()].sort((a,b) => b.requests-a.requests || b.totalCpuMs-a.totalCpuMs || a.path.localeCompare(b.path)) } : {}),
   }));
 }
 

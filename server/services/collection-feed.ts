@@ -1,3 +1,5 @@
+import { PUBLIC_AFFILIATE_TAG_SQL } from "./public-product-affiliate";
+
 export const COLLECTION_KINDS = ["featured", "trending", "latest", "top-10"] as const;
 export type CollectionKind = (typeof COLLECTION_KINDS)[number];
 
@@ -22,11 +24,13 @@ const ACTIVE_FILTER =
 export function prepareAllProductRows(
   db: D1Database,
   marketplace: string,
-  limit = 6
+  limit = 6,
+  includeAffiliate = false
 ): D1PreparedStatement {
   const safeLimit = Math.max(1, Math.min(60, Math.trunc(limit)));
   return db.prepare(
     `SELECT p.id, p.asin, p.title, p.image_url, p.category, p.marketplace
+     ${includeAffiliate ? ", " + PUBLIC_AFFILIATE_TAG_SQL + " AS tracking_tag" : ""}
      FROM products p
      WHERE ${ACTIVE_FILTER}
      ORDER BY p.updated_at DESC, p.id DESC
@@ -50,9 +54,9 @@ export const LATEST_UNAVAILABLE_MESSAGE = "Latest listings are temporarily unava
 /** A missing optional provenance schema must not bring down the whole storefront.
  * Never substitute unverified listing dates for missing provenance.
  */
-export async function getLatestCollectionResult(db: D1Database, marketplace: string, limit = 30) {
+export async function getLatestCollectionResult(db: D1Database, marketplace: string, limit = 30, includeAffiliate = false) {
   try {
-    return { rows: await getCollectionRows(db, marketplace, "latest", limit), available: true };
+    return { rows: await getCollectionRows(db, marketplace, "latest", limit, includeAffiliate), available: true };
   } catch (error) {
     if (!(error instanceof Error) || !/no such table:\s*(?:main\.)?sheet_listing_activity\b/i.test(error.message)) {
       throw error;
@@ -66,11 +70,13 @@ export function prepareCollectionRows(
   db: D1Database,
   marketplace: string,
   kind: CollectionKind,
-  limit = 30
+  limit = 30,
+  includeAffiliate = false
 ): D1PreparedStatement {
   const safeLimit = Math.max(1, Math.min(60, Math.trunc(limit)));
   const select =
-    "p.id, p.asin, p.title, p.image_url, p.category, p.marketplace";
+    "p.id, p.asin, p.title, p.image_url, p.category, p.marketplace" +
+    (includeAffiliate ? ", " + PUBLIC_AFFILIATE_TAG_SQL + " AS tracking_tag" : "");
   let sql: string;
 
   if (kind === "featured") {
@@ -134,18 +140,20 @@ export function prepareCollectionRows(
         FROM clicks INDEXED BY idx_clicks_date
         WHERE clicked_at >= datetime('now', '-7 days')
         GROUP BY product_id
+      ), ranked AS MATERIALIZED (
+        SELECT p.id, r.activity_count FROM recent r CROSS JOIN products p ON p.id=r.product_id
+        WHERE ${ACTIVE_FILTER}
+        ORDER BY r.activity_count DESC, p.id DESC LIMIT ?
       )
       SELECT ${select}, r.activity_count AS activity_count
-      FROM recent r CROSS JOIN products p ON p.id = r.product_id
-      WHERE ${ACTIVE_FILTER}
-      ORDER BY activity_count DESC, p.id DESC
-      LIMIT ?`;
+      FROM ranked r CROSS JOIN products p ON p.id = r.id
+      ORDER BY activity_count DESC, p.id DESC`;
   }
 
   return db.prepare(sql).bind(marketplace, kind === "top-10" ? Math.min(10, safeLimit) : safeLimit);
 }
 
-export async function getCollectionRows(db: D1Database, marketplace: string, kind: CollectionKind, limit = 30): Promise<CollectionProductRow[]> {
-  const result = await prepareCollectionRows(db, marketplace, kind, limit).all<CollectionProductRow>();
+export async function getCollectionRows(db: D1Database, marketplace: string, kind: CollectionKind, limit = 30, includeAffiliate = false): Promise<CollectionProductRow[]> {
+  const result = await prepareCollectionRows(db, marketplace, kind, limit, includeAffiliate).all<CollectionProductRow>();
   return result.results ?? [];
 }

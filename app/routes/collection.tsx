@@ -4,7 +4,7 @@ import { MarketplaceSelector } from "../components/MarketplaceSelector";
 import { ProductCard } from "../components/home/ProductCard";
 import { AdBanner } from "../components/AdBanner";
 import { isCollectionKind, getCollectionRows, getLatestCollectionResult, LATEST_UNAVAILABLE_MESSAGE, type CollectionKind, type CollectionProductRow } from "../../server/services/collection-feed";
-import { getPublicProductAffiliateHrefs } from "../../server/services/public-product-affiliate";
+import { createAmazonAffiliateHref } from "../../server/services/public-product-affiliate";
 import { resolvePreferredMarketplace, type PublicMarketplace } from "../utils/marketplace";
 import { buildSeoMeta } from "../utils/seo";
 
@@ -43,9 +43,8 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
   });
   const db = context.cloudflare.env.DB;
   const { rows: products, available } = params.kind === "latest"
-    ? await getLatestCollectionResult(db, marketplace)
-    : { rows: await getCollectionRows(db, marketplace, params.kind), available: true };
-  const affiliateLinks = await getPublicProductAffiliateHrefs(db, products);
+    ? await getLatestCollectionResult(db, marketplace, 30, true)
+    : { rows: await getCollectionRows(db, marketplace, params.kind, 30, true), available: true };
   return {
     kind: params.kind,
     marketplace,
@@ -53,7 +52,7 @@ export async function loader({ request, params, context }: Route.LoaderArgs) {
     products: products.map((product) => ({
       id: product.id, asin: product.asin, title: product.title, image_url: product.image_url,
       category: product.category, marketplace: product.marketplace,
-      amazonHref: affiliateLinks.get(product.id) ?? null,
+      amazonHref: createAmazonAffiliateHref(product.asin, product.marketplace, product.tracking_tag),
     })),
   } satisfies CollectionData;
 }

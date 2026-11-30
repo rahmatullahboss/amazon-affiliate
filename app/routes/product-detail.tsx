@@ -18,7 +18,7 @@ import {
 } from "../utils/affiliate-copy";
 import { buildSeoMeta } from "../utils/seo";
 import { getZarazAttributionPayload, setZarazContext, trackZaraz } from "../utils/zaraz";
-import { getPublicProductAffiliateHrefs } from "../../server/services/public-product-affiliate";
+import { createAmazonAffiliateHref, PUBLIC_AFFILIATE_TAG_SQL } from "../../server/services/public-product-affiliate";
 
 interface ProductRow {
   id: number;
@@ -88,7 +88,8 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
   // market variant as the loader; both related branches retain their indexed
   // ordering/limit. LIMIT 0 prevents scanning the unused branch.
   // ECMAScript trim whitespace, not SQLite's default ASCII-space-only trim.
-  const [matchesResult, relatedResult] = await env.DB.batch<ProductRow | RelatedProductRow>([
+  type WithTracking<T> = T & { tracking_tag: string | null };
+  const [matchesResult, relatedResult] = await env.DB.batch<WithTracking<ProductRow | RelatedProductRow>>([
     env.DB.prepare(`
       WITH chosen AS MATERIALIZED (
         SELECT id FROM products
@@ -97,12 +98,13 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
                  created_at DESC, id DESC
         LIMIT 1
       )
-      SELECT id, asin, title, image_url, category, marketplace,
-        CASE WHEN id = (SELECT id FROM chosen) THEN review_content END AS review_content,
-        CASE WHEN id = (SELECT id FROM chosen) THEN product_images END AS product_images
-      FROM products
-      WHERE asin = ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
-      ORDER BY created_at DESC, id DESC
+      SELECT p.id, p.asin, p.title, p.image_url, p.category, p.marketplace,
+        CASE WHEN p.id = (SELECT id FROM chosen) THEN p.review_content END AS review_content,
+        CASE WHEN p.id = (SELECT id FROM chosen) THEN p.product_images END AS product_images,
+        ${PUBLIC_AFFILIATE_TAG_SQL} AS tracking_tag
+      FROM products p
+      WHERE p.asin = ?1 AND p.is_active = 1 AND p.status = 'active' AND p.is_adult = 0
+      ORDER BY p.created_at DESC, p.id DESC
     `).bind(asin, requestedMarketplace ?? null),
     env.DB.prepare(`
       WITH selected AS MATERIALIZED (
@@ -119,7 +121,7 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
             8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
             8232,8233,8239,8287,12288,65279)) <> '', 0) AS has_category
         FROM selected
-      )
+      ), related AS MATERIALIZED (
       SELECT * FROM (
         SELECT id, asin, title, image_url, category, marketplace
         FROM products
@@ -135,13 +137,15 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
         WHERE asin != ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
         ORDER BY created_at DESC
         LIMIT CASE WHEN (SELECT has_category FROM choice) = 0 THEN 12 ELSE 0 END
-      )
+      ))
+      SELECT p.*, ${PUBLIC_AFFILIATE_TAG_SQL} AS tracking_tag FROM related p
     `).bind(asin, requestedMarketplace ?? null),
   ]);
-  const productMatches = matchesResult.results as ProductRow[];
-  const related = relatedResult.results as RelatedProductRow[];
-  const product = productMatches.find((p) => p.marketplace === requestedMarketplace) ??
+  const productMatches = matchesResult.results as WithTracking<ProductRow>[];
+  const related = relatedResult.results as WithTracking<RelatedProductRow>[];
+  const selected = productMatches.find((p) => p.marketplace === requestedMarketplace) ??
     productMatches[0] ?? null;
+  const product = selected && (({ tracking_tag: _tag, ...row }) => row)(selected);
 
   if (!product) {
     throw new Response("Not Found", { status: 404 });
@@ -155,26 +159,23 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
     )
   ).sort((left, right) => left.localeCompare(right));
 
-  const affiliateLinks = await getPublicProductAffiliateHrefs(
-    env.DB, [...productMatches, ...(related ?? [])]
-  );
   const amazonUrlsByMarketplace: Record<string, string> = {};
   for (const match of productMatches) {
     if (match.marketplace) {
-      const href = affiliateLinks.get(match.id);
+      const href = createAmazonAffiliateHref(match.asin, match.marketplace, match.tracking_tag);
       if (href) amazonUrlsByMarketplace[match.marketplace] = href;
     }
   }
-  const relatedAmazonUrls = Object.fromEntries(
-    (related ?? []).flatMap((p) => {
-      const href = affiliateLinks.get(p.id);
-      return href ? [[p.id, href]] : [];
-    })
-  ) as Record<number, string>;
+  const relatedAmazonUrls: Record<number, string> = {};
+  const relatedProducts = related.map(({ tracking_tag, ...row }) => {
+    const href = createAmazonAffiliateHref(row.asin, row.marketplace, tracking_tag);
+    if (href) relatedAmazonUrls[row.id] = href;
+    return row;
+  });
 
   return {
     product,
-    relatedProducts: related || [],
+    relatedProducts,
     canonicalPath: `/deals/${asin}`,
     availableMarketplaces,
     amazonUrlsByMarketplace,

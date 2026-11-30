@@ -45,28 +45,34 @@ export async function publishProductBatch(input: PublicationInput & {
   limit?: number;
   skipIdleScan?: boolean;
   deadline?: number;
+  concurrency?: number;
 }) {
   const result = { checked: 0, generated: 0, unchanged: 0, hidden: 0, failed: 0 };
   if (!validVersion(input.version)) return result;
   const limit = Math.min(48, Math.max(1, Math.floor(input.limit ?? 8)));
   if (!Number.isFinite(limit)) throw new Error("Invalid publication batch size");
+  // Each lane has independent render/receipt state. At most two documents
+  // render concurrently; this bounds streams, memory and D1/R2 connections.
+  // The lease and per-row revision CAS remain authoritative.
+  const concurrency = input.concurrency ?? 1;
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 2)
+    throw new Error("Invalid publication concurrency");
+  if(input.deadline!==undefined&&Date.now()>=input.deadline)return result;
   const now = Date.now();
   await scanPublicationChanges(input.db,input.version,now,undefined,input.skipIdleScan);
   const results = await listDuePublicationPaths(input.db,input.version,now,limit);
   const store = createRenderSnapshotStore(input.bucket, { durable: true });
-  for (const { path, dirty_token, current_revision, checked_version, checked_revision } of results) {
-    // Leave unstarted rows due when the scheduled callback budget expires.
-    if(input.deadline!==undefined&&Date.now()>=input.deadline)break;
+  async function publishOne({ path, dirty_token, current_revision, checked_version, checked_revision }: typeof results[number]) {
     result.checked++;
     let outcome:"generated"|"unchanged"|"hidden"|"failed"="failed";
     let delay = RETRY_MS;
     try {
-      if (!validPath(path)) { outcome="failed"; continue; }
+      if (!validPath(path)) { outcome="failed"; return; }
       const request = requestFor(input.origin, path);
       // The bounded due query already read the primary database revision.
       // Never promote it without the post-render/post-storage checks below.
-      if (current_revision === "hidden") { outcome="hidden"; delay = RECONCILE_MS; continue; }
-      if (!/^(?:0|[a-f0-9]{32})(?:-(?:0|[a-f0-9]{32})){2}$/.test(current_revision)) { outcome="failed"; continue; }
+      if (current_revision === "hidden") { outcome="hidden"; delay = RECONCILE_MS; return; }
+      if (!/^(?:0|[a-f0-9]{32})(?:-(?:0|[a-f0-9]{32})){2}$/.test(current_revision)) { outcome="failed"; return; }
       const revision = current_revision;
       const key = createPublicRenderKey(request, input.version, revision);
       // Refresh before expiry so the reconciliation interval cannot
@@ -76,7 +82,7 @@ export async function publishProductBatch(input: PublicationInput & {
           await store.has(key, RECONCILE_MS + 15 * 60 * 1000)) {
         outcome="unchanged";
         delay = RECONCILE_MS;
-        continue;
+        return;
       }
       const response = await input.render(request);
       if (response.status !== 200 || !response.body ||
@@ -84,14 +90,14 @@ export async function publishProductBatch(input: PublicationInput & {
           ["set-cookie", "vary", "location"].some(name => response.headers.has(name))) {
         await response.body?.cancel();
         outcome="failed";
-        continue;
+        return;
       }
       if (await readScopedRenderRevision(input.db, request) !== revision) {
         await response.body.cancel();
         outcome="failed";
-        continue;
+        return;
       }
-      if (!await store.put(key, response)) { outcome="failed"; continue; }
+      if (!await store.put(key, response)) { outcome="failed"; return; }
       // The atomic post-storage revision/receipt check in finally decides
       // whether this completed R2 write can be counted as published.
       outcome="generated";
@@ -116,6 +122,15 @@ export async function publishProductBatch(input: PublicationInput & {
       result[outcome]++;
     }
   }
+  let cursor = 0;
+  async function drain() {
+    while (cursor < results.length) {
+      if (input.deadline !== undefined && Date.now() >= input.deadline) return;
+      const row = results[cursor++];
+      await publishOne(row);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, results.length) }, drain));
   return result;
 }
 
@@ -128,7 +143,7 @@ export async function runPublicationTick(input: PublicationInput & {
   return withPublicationLease(input.db,async()=>{
     const deadline=Date.now()+45_000;
     const catalog=input.autoEnroll?await syncPublicationCatalogBatch(input.db):undefined;
-    const result=await publishProductBatch({...input,limit:input.autoEnroll?48:8,skipIdleScan:true,deadline});
+    const result=await publishProductBatch({...input,limit:input.autoEnroll?48:8,skipIdleScan:true,deadline,concurrency:input.autoEnroll?2:1});
     return {...result,...(catalog?{catalog}:{})};
   });
 }
