@@ -2,6 +2,7 @@ import type { Route } from "./+types/home";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { ShareButtons } from "../components/ShareButtons";
+import { isPublicAmazonAffiliateHref } from "../utils/affiliate-copy";
 import { ProductCard } from "../components/home/ProductCard";
 import { AdBanner } from "../components/AdBanner";
 import { BlogCard } from "../components/blog/BlogCard";
@@ -413,12 +414,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                               </p>
                             </div>
                             <div className="flex items-center">
-                              <Link
-                                to={product.direct_amazon_url || product.public_href}
-                                className="hp-comparison-cta hover:bg-primary-hover"
-                              >
-                                View on Amazon
-                              </Link>
+                              {product.direct_amazon_url && isPublicAmazonAffiliateHref(product.direct_amazon_url)
+                                ? <a href={product.direct_amazon_url} className="hp-comparison-cta hover:bg-primary-hover">View on Amazon</a>
+                                : <Link to={product.direct_amazon_url || product.public_href} className="hp-comparison-cta hover:bg-primary-hover">View on Amazon</Link>}
                             </div>
                           </div>
                         ))}

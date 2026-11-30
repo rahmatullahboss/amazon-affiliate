@@ -139,7 +139,7 @@ async function queryWindow(window, options) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      query: WORKERS_QUERY,
+      query: options.previewSlug ? WORKERS_QUERY.replace('isPreview: 0','isPreview: 1, previewSlug: "' + options.previewSlug + '"') : WORKERS_QUERY,
       variables: {
         accountTag: options.accountTag,
         datetimeStart: window.from,
@@ -167,6 +167,8 @@ async function queryWindow(window, options) {
     from: window.from,
     to: window.to,
     scriptName: options.scriptName,
+    isPreview: Boolean(options.previewSlug),
+    previewSlug: options.previewSlug ?? null,
     ...summary,
     expectedVersion,
     expectedVersionMetrics,
@@ -180,8 +182,12 @@ async function main() {
   const windows = parseObservationWindows(process.argv.slice(2));
   const token = process.env.CLOUDFLARE_API_TOKEN;
   if (!token) throw new Error("CLOUDFLARE_API_TOKEN is required; no credential is printed");
+  const previewSlug = process.env.EXPECTED_PREVIEW_SLUG || null;
+  if (previewSlug && !/^[a-z0-9-]{1,63}$/.test(previewSlug)) throw new Error('Invalid Preview slug');
+  if (previewSlug && !process.env.EXPECTED_WORKER_VERSION) throw new Error('Preview requires exact deployment identity');
   const options = {
     token,
+    previewSlug,
     accountTag: process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_ACCOUNT_TAG,
     scriptName: process.env.CLOUDFLARE_WORKER_NAME || DEFAULT_SCRIPT_NAME,
     expectedVersion: process.env.EXPECTED_WORKER_VERSION || null,

@@ -1,13 +1,13 @@
 import type { Route } from "./+types/product-detail";
 import { Link } from "react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ProductCard } from "../components/home/ProductCard";
 import { ShareButtons } from "../components/ShareButtons";
 import { ImageGallery } from "../components/product/ImageGallery";
 import { AdBanner } from "../components/AdBanner";
 import {
   getInitialPublicMarketplace,
-  getProductEditorialSections,
+  renderProductEditorialHtml,
   getProductDetailTitleClass,
   getPublicProductPageCallout,
 } from "../utils/product-detail";
@@ -209,7 +209,7 @@ export default function ProductDetail({ loaderData }: Route.ComponentProps) {
   const [copiedDetails, setCopiedDetails] = useState(false);
   const galleryImages = parseJsonArray(product.product_images);
   const publicProductCallout = getPublicProductPageCallout();
-  const editorialSections = getProductEditorialSections(product.review_content);
+  const editorialHtml = useMemo(() => renderProductEditorialHtml(product.review_content), [product.review_content]);
   const [selectedMarketplace, setSelectedMarketplace] = useState<string | null>(
     getInitialPublicMarketplace(availableMarketplaces, product.marketplace)
   );
@@ -297,29 +297,7 @@ export default function ProductDetail({ loaderData }: Route.ComponentProps) {
                 <p className="text-xs font-bold uppercase tracking-[0.25em] text-primary">
                   Editorial Summary
                 </p>
-                <div className="mt-4 space-y-4">
-                  {editorialSections.map((section, index) => (
-                    <div
-                      key={`${section.heading}-${index}`}
-                      className="rounded-2xl border border-gray-200 bg-white/90 p-4"
-                    >
-                      <p className="text-sm font-bold text-gray-900">{section.heading}</p>
-                      {section.body ? (
-                        <p className="mt-2 text-sm leading-7 text-gray-700">{section.body}</p>
-                      ) : null}
-                      {section.bullets.length > 0 ? (
-                        <ul className="mt-3 space-y-2 text-sm leading-6 text-gray-700">
-                          {section.bullets.map((bullet) => (
-                            <li key={bullet} className="flex gap-2">
-                              <span className="mt-2 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-primary" />
-                              <span>{bullet}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
+                <div className="mt-4 space-y-4" dangerouslySetInnerHTML={{ __html: editorialHtml }} />
               </div>
             ) : (
               <p className="mt-4 text-sm leading-7 text-gray-600 md:mt-5">

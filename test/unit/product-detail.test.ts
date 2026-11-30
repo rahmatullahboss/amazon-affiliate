@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   getInitialPublicMarketplace,
   getProductEditorialSections,
+  renderProductEditorialHtml,
   getProductDetailTitleClass,
   getPublicProductPageCallout,
 } from "../../app/utils/product-detail";
@@ -45,6 +46,20 @@ describe("product detail helpers", () => {
     expect(getProductEditorialSections("Heading: first: extra\r\n\r\nnext paragraph")).toEqual([
       { heading: "Heading", body: "first: extra next paragraph", bullets: [] },
     ]);
+  });
+
+  it("renders only fixed editorial elements and escapes every dynamic text field", () => {
+    const html = renderProductEditorialHtml("A & <img src=x onerror=alert(1)>: <script>alert(1)</script>\n• </span><svg onload=alert(2)>\n• &lt; & \" '");
+    expect(html).toContain("A &amp; &lt;img src=x onerror=alert(1)&gt;");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain("&lt;/span&gt;&lt;svg onload=alert(2)&gt;");
+    expect(html).toContain("&amp;lt; &amp; &quot; &#x27;");
+    expect(html).not.toMatch(/<(?:script|img|svg)\b/i);
+    expect(renderProductEditorialHtml(null)).toBe("");
+    expect(renderProductEditorialHtml(" \n\n ")).toBe("");
+    expect(renderProductEditorialHtml("Heading: body\n• one\n• two")).toBe(
+      '<div class="rounded-2xl border border-gray-200 bg-white/90 p-4"><p class="text-sm font-bold text-gray-900">Heading</p><p class="mt-2 text-sm leading-7 text-gray-700">body</p><ul class="mt-3 space-y-2 text-sm leading-6 text-gray-700"><li class="flex gap-2"><span class="mt-2 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-primary"></span><span>one</span></li><li class="flex gap-2"><span class="mt-2 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-primary"></span><span>two</span></li></ul></div>'
+    );
   });
 
   it("parses labeled editorial content into structured sections", () => {

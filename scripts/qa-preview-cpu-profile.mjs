@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createRouteRequest, summarizeMeasurements } from "../server/utils/preview-cpu-profile.mjs";
+
+function parseArgs(argv) {
+  const result = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const key = argv[index];
+    if (!key.startsWith("--")) continue;
+    const value = argv[index + 1];
+    if (value && !value.startsWith("--")) {
+      result[key.slice(2)] = value;
+      index += 1;
+    } else {
+      result[key.slice(2)] = true;
+    }
+  }
+  return result;
+}
+
+const MIXED_ROUTES = ["product", "product", "home", "product", "home", "article", "collection", "webhook"];
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const route = String(args.route || "");
+  const previewId = String(args["preview-id"] || "");
+  const deploymentId = String(args["deployment-id"] || "");
+  const previewUrl = String(args["preview-url"] || "");
+  const outputPath = String(args.output || "");
+  const mode = String(args.mode || "native-ssr");
+  const productPath = String(args["product-path"] || "/deals/P000000001");
+  const durationMs = Number(args["duration-ms"] || 10_000);
+  const workloadOnly = args["workload-only"] === true;
+  const latestTarget = args["latest-target"] === true;
+  const concurrency = Number(args.concurrency || 2);
+  if (!["home", "product", "article", "collection", "webhook", "mixed"].includes(route)) {
+    throw new Error("Use --route home|product|article|collection|webhook|mixed");
+  }
+  if (!["native-ssr", "snapshot-miss", "snapshot-hit", "mixed"].includes(mode)) {
+    throw new Error("Use --mode native-ssr|snapshot-miss|snapshot-hit|mixed");
+  }
+  if ((route === "mixed") !== (mode === "mixed")) {
+    throw new Error("Use --route mixed together with --mode mixed; all other routes require an explicit single-route mode");
+  }
+  if ((mode === "snapshot-miss" || mode === "snapshot-hit") && route !== "product") {
+    throw new Error(`${mode} mode requires --route product`);
+  }
+  if (mode === "snapshot-miss" && !args["product-path"]) {
+    throw new Error("snapshot-miss requires --product-path for a synthetic eligible product with no published snapshot");
+  }
+  if (mode === "snapshot-miss" || mode === "snapshot-hit") {
+    const parsedProductPath = new URL(productPath, "https://preview.invalid");
+    if (parsedProductPath.origin !== "https://preview.invalid" ||
+        !new RegExp("^/deals/[A-Z0-9]{10}$").test(parsedProductPath.pathname) ||
+        [...parsedProductPath.searchParams.keys()].some(key => key !== "market")) {
+      throw new Error("Snapshot product path must be an eligible /deals/{10-char-ASIN} path, optionally with market");
+    }
+  }
+  if (!previewId || !deploymentId || !previewUrl || !outputPath) {
+    throw new Error("Missing --preview-id, --deployment-id, --preview-url, or --output");
+  }
+  if (!Number.isInteger(durationMs) || durationMs < 2_000 || durationMs > 30_000) {
+    throw new Error("--duration-ms must be between 2000 and 30000");
+  }
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
+    throw new Error("--concurrency must be between 1 and 8");
+  }
+
+  // Never send synthetic QA credentials or writes to an arbitrary host.
+  const target = new URL(previewUrl);
+  if (target.protocol !== "https:" || target.username || target.password || target.port ||
+      target.pathname !== "/" || target.search || target.hash ||
+      !/^[a-z0-9-]+-dealsrky-bridge\.rahmatullahzisan\.workers\.dev$/.test(target.hostname)) {
+    throw new Error("Expected isolated DealsRky Preview URL");
+  }
+  if (latestTarget && target.hostname !== "cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev") throw new Error("Latest target requires stable Preview URL");
+  if (!latestTarget && !target.hostname.startsWith(deploymentId.slice(0,8)+"-")) throw new Error("Deployment URL must match deployment ID");
+  let webhookSecret = "";
+  if (route === "webhook" || route === "mixed") {
+    const secretFile = String(args["secrets-file"] || "");
+    if (!secretFile) throw new Error("Webhook profiling requires --secrets-file");
+    const secrets = JSON.parse(readFileSync(secretFile, "utf8"));
+    const secretName = ["SHEET", "WEBHOOK", "SECRET"].join("_");
+    webhookSecret = String(secrets[secretName] || "");
+    if (webhookSecret.length < 32) throw new Error("Preview webhook credential is missing or too short");
+  }
+
+  const measurements = [];
+  const responseBytes = [];
+  const statusCounts = {};
+  const publicationCounts = { hit: 0, notHit: 0, missing: 0 };
+  const routeCounts = {};
+  const routeMeasurements = {};
+  const routeStatusCounts = {};
+  let failures = 0;
+  let sequence = 0;
+  const sendOne = async () => {
+    const current = sequence++;
+    const selectedRoute = route === "mixed" ? MIXED_ROUTES[current % MIXED_ROUTES.length] : route;
+    const startedAt = performance.now();
+    try {
+      const request = createRouteRequest(selectedRoute, previewUrl, current, webhookSecret, mode, productPath);
+      const response = await fetch(request.url, { ...request.init, redirect: "error" });
+      const body = await response.arrayBuffer();
+      const reportedVersion = response.headers.get("x-dealsrky-preview-version");
+      if (reportedVersion && reportedVersion !== deploymentId) throw new Error("Preview deployment identity mismatch");
+      if (selectedRoute === "webhook" && response.status === 200) {
+        const payload = JSON.parse(new TextDecoder().decode(body));
+        if (payload.status !== "ok" || !Array.isArray(payload.results) || payload.results.length !== 25 || payload.results.some(row => row.status !== "existing")) throw new Error("Webhook response parity failed");
+      }
+      const elapsed = performance.now() - startedAt;
+      measurements.push(elapsed);
+      responseBytes.push(body.byteLength);
+      statusCounts[response.status] = (statusCounts[response.status] || 0) + 1;
+      routeCounts[selectedRoute] = (routeCounts[selectedRoute] || 0) + 1;
+      routeMeasurements[selectedRoute] ??= [];
+      routeMeasurements[selectedRoute].push(elapsed);
+      routeStatusCounts[selectedRoute] ??= {};
+      routeStatusCounts[selectedRoute][response.status] = (routeStatusCounts[selectedRoute][response.status] || 0) + 1;
+      const publication = response.headers.get("x-publication-render");
+      if (publication?.toUpperCase() === "HIT") publicationCounts.hit += 1;
+      else if (publication) publicationCounts.notHit += 1;
+      else publicationCounts.missing += 1;
+      if (response.status !== 200) failures += 1;
+      if (mode === "snapshot-hit" && publication?.toUpperCase() !== "HIT") failures += 1;
+      if ((mode === "snapshot-miss" || mode === "native-ssr") && publication?.toUpperCase() === "HIT") failures += 1;
+    } catch {
+      failures += 1;
+    }
+  };
+
+  // Warm the exact Preview deployment before asking Cloudflare to attach to an active isolate.
+  // A snapshot HIT warm-up must itself prove that the durable response was used.
+  if (mode === "snapshot-hit") {
+    const warmRequest = createRouteRequest("product", previewUrl, -1, webhookSecret, mode, productPath);
+    const warm = await fetch(warmRequest.url, { ...warmRequest.init, redirect: "error" });
+    await warm.arrayBuffer();
+    if (warm.status !== 200 || warm.headers.get("x-publication-render")?.toUpperCase() !== "HIT") {
+      throw new Error(`Snapshot HIT preflight failed: HTTP ${warm.status}, X-Publication-Render=${warm.headers.get("x-publication-render") || "(missing)"}`);
+    }
+  } else {
+    await sendOne();
+    await sendOne();
+  }
+  if (failures > 0) {
+    throw new Error(`Workload preflight failed with ${failures} request/provenance failures; refusing to profile an unqualified workload`);
+  }
+
+  // Workload-only mode provides a clean route-specific observation window
+  // for Cloudflare Analytics, even when on-demand profiling is unavailable.
+  if (workloadOnly) {
+    const from = new Date().toISOString();
+    // Exclude preflight from the observation window and workload counters.
+    measurements.length = 0; responseBytes.length = 0;
+    for (const map of [statusCounts,routeCounts,routeMeasurements,routeStatusCounts]) for(const key of Object.keys(map)) delete map[key];
+    publicationCounts.hit=0;publicationCounts.notHit=0;publicationCounts.missing=0;
+    const deadline = performance.now() + durationMs;
+    await Promise.all(Array.from({length:concurrency},async()=>{while(performance.now()<deadline)await sendOne();}));
+    const to = new Date().toISOString();
+    const result = {route,mode,previewId,deploymentId,previewUrl,from,to,routeMix:routeCounts,routeWallMs:Object.fromEntries(Object.entries(routeMeasurements).map(([name,values])=>[name,summarizeMeasurements(values)])),statusCounts,publicationCounts,failures,wallMs:summarizeMeasurements(measurements),qualification:"HTTP workload only; CPU must be read from exact-version Cloudflare telemetry"};
+    const output=resolve(outputPath);
+    mkdirSync(dirname(output),{recursive:true});
+    writeFileSync(output,JSON.stringify(result,null,2)+"\n",{mode:0o600});
+    console.log(JSON.stringify(result));
+    if(failures>0)process.exitCode=1;
+    return;
+  }
+  // Maintain a recently active isolate before the capture. This is separate
+  // from the measured profile; route requests remain bounded.
+  const warmDeadline = performance.now()+5000;
+  await Promise.all(Array.from({length:concurrency},async()=>{while(performance.now()<warmDeadline)await sendOne();}));
+  if(failures>0)throw new Error("Warm workload failed");
+  const output = resolve(outputPath);
+  mkdirSync(dirname(output), { recursive: true });
+  const cliArgs = [
+    "--yes", "cf@latest", "workers", "previews", "deployments", "profile",
+    latestTarget ? "latest" : deploymentId,
+    "--worker", "dealsrky-bridge",
+    "--preview-id", latestTarget ? "cpu-20261130" : previewId,
+    "--duration-ms", String(durationMs),
+    "--profile-type", "cpu",
+    "--quiet",
+  ];
+  const profiler = spawn("npx", cliArgs, { stdio: ["ignore", "pipe", "pipe"] });
+  const chunks = [];
+  let stderr = "";
+  profiler.stdout.on("data", chunk => chunks.push(chunk));
+  profiler.stderr.on("data", chunk => { stderr += chunk.toString(); });
+  const startedAt = Date.now();
+  let active = true;
+  const runners = Array.from({ length: concurrency }, async () => {
+    while (active) await sendOne();
+  });
+  const exit = await new Promise(resolveExit => {
+    profiler.on("close", (code, signal) => resolveExit({ code, signal }));
+    profiler.on("error", error => resolveExit({ code: 1, signal: String(error) }));
+  });
+  active = false;
+  await Promise.all(runners);
+  const profile = Buffer.concat(chunks);
+  writeFileSync(output, profile, { mode: 0o600 });
+  const report = {
+    route,
+    previewId,
+    deploymentId,
+    previewUrl,
+    mode,
+    routeMix: routeCounts,
+    routeWallMs: Object.fromEntries(Object.entries(routeMeasurements).map(([name, values]) => [name, summarizeMeasurements(values)])),
+    routeStatusCounts,
+    profileType: "cpu",
+    profileDurationMs: Date.now() - startedAt,
+    profileBytes: profile.byteLength,
+    profileSha256: createHash("sha256").update(profile).digest("hex"),
+    profileHeaderHex: profile.subarray(0, 8).toString("hex"),
+    profilePath: output,
+    requests: measurements.length,
+    wallMs: summarizeMeasurements(measurements),
+    responseBytes: summarizeMeasurements(responseBytes),
+    statusCounts,
+    publicationCounts,
+    failures,
+    profilerExitCode: exit.code,
+    profilerSignal: exit.signal,
+    profilerStderrTail: stderr.slice(-1600),
+  };
+  process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+  if (exit.code !== 0 || profile.byteLength === 0 || failures > 0) process.exitCode = 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(error => {
+    process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}

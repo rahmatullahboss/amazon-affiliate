@@ -1,4 +1,5 @@
 import { Link } from "react-router";
+import { isPublicAmazonAffiliateHref } from "../../utils/affiliate-copy";
 
 interface ProductItem {
   id: number;
@@ -42,7 +43,7 @@ export function ProductCard({
   if (variant === "homepageCompact") {
     // Generated retail URLs are external documents, not router destinations.
     // Restrict the fast path to the exact supported affiliate URL shape.
-    const externalAmazon = /^https:\/\/www\.amazon\.(?:com|ca|co\.uk|de|it|fr|es)\/dp\/[A-Z0-9]{10}\?tag=[a-z0-9][a-z0-9_-]{1,79}$/i.test(primaryUrl);
+    const externalAmazon = isPublicAmazonAffiliateHref(primaryUrl);
     const ctaClassName = "pc-compact-cta hover:bg-primary-hover";
     const ctaContent = <><span className="sm:hidden">{primaryHref ? "Amazon" : "Details"}</span><span className="hidden sm:inline">{primaryCtaLabel}</span></>;
     return (

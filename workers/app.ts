@@ -7,10 +7,12 @@ type PublicationBindings = {
   PUBLICATION_CATALOG_SYNC?: string;
   PUBLICATION_SNAPSHOTS?: R2Bucket;
   PUBLICATION_VERSION?: { id: string };
+  PREVIEW_PUBLISHER_AUTH?: string;
 };
 type Env = Cloudflare.Env & Bindings & PublicationBindings;
 import { shouldRedirectParsedPublicAppUrl } from "../server/utils/url";
 import { isPublicReadApiRequest, isSheetRowWebhookRequest } from "../server/utils/public-read-route";
+import { applyPreviewNoIndex, isAuthorizedPreviewPublicationTick, previewRobotsTxt, publicationOriginSetting } from "../server/utils/preview-runtime";
 
 declare module "react-router" {
   export interface AppLoadContext {
@@ -169,7 +171,8 @@ function publicationConfig(env: Env) {
   const options: PublicationBindings = env;
   if (options.PUBLIC_RENDER_PUBLICATION !== "on" ||
       !options.PUBLICATION_SNAPSHOTS || !options.PUBLICATION_VERSION?.id) return null;
-  const configured=env.PUBLIC_APP_URL||PUBLIC_SITE_URL;
+  const configured=publicationOriginSetting(env.ENVIRONMENT, env.PUBLIC_APP_URL, PUBLIC_SITE_URL);
+  if (!configured) return null;
   if(publicationOriginMemo?.configured!==configured){
     let origin:string|null=null;
     try{origin=new URL(configured).origin;}catch{}
@@ -179,19 +182,56 @@ function publicationConfig(env: Env) {
   return origin?{db:env.DB,bucket:options.PUBLICATION_SNAPSHOTS,version:options.PUBLICATION_VERSION.id,origin}:null;
 }
 
-function applyDocumentPolicy(headers:Headers){
+function applyDocumentPolicy(headers:Headers, env:Env){
   headers.set("Cache-Control","no-store, no-cache, must-revalidate");
   headers.set("X-Frame-Options","DENY");
   headers.set("X-Content-Type-Options","nosniff");
   headers.set("Referrer-Policy","strict-origin-when-cross-origin");
   headers.set("Permissions-Policy","camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  applyPreviewNoIndex(headers, env.ENVIRONMENT);
+  if (String(env.ENVIRONMENT)==="preview" && env.PUBLICATION_VERSION?.id) {
+    headers.set("X-DealsRky-Preview-Version",env.PUBLICATION_VERSION.id);
+  }
+}
+
+async function runPublicationTickForEnvironment(env:Env, ctx:ExecutionContext){
+  const publication=publicationConfig(env);
+  if(!publication)return null;
+  const {runPublicationTick}=await import("../server/services/public-render-publication");
+  const options:PublicationBindings=env;
+  return runPublicationTick({
+    ...publication,
+    autoEnroll:options.PUBLICATION_CATALOG_SYNC==="on",
+    render:request=>requestHandler(request,{cloudflare:{env,ctx,publicRenderFill:true}}),
+  });
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/__preview/publication-tick") {
+      if (!isAuthorizedPreviewPublicationTick(env, request)) {
+        return new Response("Not Found", {
+          status: 404,
+          headers: { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" },
+        });
+      }
+      const result = await runPublicationTickForEnvironment(env, ctx);
+      if (result === null) {
+        return new Response(JSON.stringify({ error: "Preview publication is not enabled" }), {
+          status: 503,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" },
+        });
+      }
+      return new Response(JSON.stringify(result ?? { skipped: "lease-held" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" },
+      });
+    }
     const acceptsHtml = (request.headers.get("accept") || "").includes("text/html");
-    const canonicalUrl = shouldRedirectParsedPublicAppUrl(url, env);
+    const canonicalUrl = String(env.ENVIRONMENT)==="preview"
+      ? shouldRedirectParsedPublicAppUrl(url,{PUBLIC_APP_URL:publicationOriginSetting(env.ENVIRONMENT,env.PUBLIC_APP_URL,PUBLIC_SITE_URL) ?? undefined})
+      : shouldRedirectParsedPublicAppUrl(url, env);
 
     if (canonicalUrl && (request.method === "GET" || request.method === "HEAD")) {
       return Response.redirect(canonicalUrl, 301);
@@ -202,6 +242,17 @@ export default {
     }
 
     if (url.pathname === "/robots.txt") {
+      const previewRobots = previewRobotsTxt(env.ENVIRONMENT);
+      if (previewRobots) {
+        return new Response(previewRobots, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
+          },
+        });
+      }
       return new Response(
         [
           "User-agent: *",
@@ -224,6 +275,15 @@ export default {
     }
 
     if (url.pathname === "/sitemap.xml") {
+      if (String(env.ENVIRONMENT) === "preview") {
+        return new Response("Not Found", {
+          status: 404,
+          headers: {
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
+          },
+        });
+      }
       return buildSitemapResponse(env);
     }
 
@@ -271,7 +331,7 @@ export default {
       if(published){
         // The snapshot store constructed this response with mutable headers.
         // Reapply the exact document policy without a second body wrapper.
-        applyDocumentPolicy(published.headers);
+        applyDocumentPolicy(published.headers, env);
         return published;
       }
     }
@@ -292,11 +352,11 @@ export default {
       // Native SSR produces a mutable Response. Avoid wrapping the stream
       // and cloning its headers again. Preserve immutable-response fallback.
       try{
-        applyDocumentPolicy(response.headers);
+        applyDocumentPolicy(response.headers, env);
         return response;
       }catch{
         const headers=new Headers(response.headers);
-        applyDocumentPolicy(headers);
+        applyDocumentPolicy(headers, env);
         return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
       }
     }
@@ -305,17 +365,8 @@ export default {
   },
   async scheduled(event, env, ctx) {
     if (event.cron === "*/5 * * * *" || event.cron === "* * * * *") {
-      const publication = publicationConfig(env);
-      if (publication) {
-        const { runPublicationTick } = await import("../server/services/public-render-publication");
-        const options: PublicationBindings = env;
-        const result = await runPublicationTick({
-          ...publication,
-          autoEnroll: options.PUBLICATION_CATALOG_SYNC === "on",
-          render: request => requestHandler(request, { cloudflare: { env, ctx, publicRenderFill: true } }),
-        });
-        console.log("[PUBLICATION_RENDER]", JSON.stringify(result ?? { skipped: "lease-held" }));
-      }
+      const result = await runPublicationTickForEnvironment(env, ctx);
+      if (result !== null) console.log("[PUBLICATION_RENDER]", JSON.stringify(result ?? { skipped: "lease-held" }));
       return;
     }
     if (event.cron !== "0 * * * *") return;

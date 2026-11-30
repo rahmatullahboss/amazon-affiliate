@@ -65,6 +65,30 @@ export function getProductEditorialSections(
   return sections;
 }
 
+// Editorial fields are plain text, never trusted HTML. Keep the tag/attribute
+// vocabulary constant, and escape every dynamic text node before concatenation.
+// One static fragment avoids building a React fiber/chunk for each bullet.
+const EDITORIAL_ENTITIES: Record<string,string> = {
+  "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#x27;",
+};
+function escapeEditorialText(value:string):string {
+  return value.replace(/[&<>"']/g, character=>EDITORIAL_ENTITIES[character]);
+}
+export function renderProductEditorialHtml(reviewContent: string | null | undefined):string {
+  let html="";
+  for(const section of getProductEditorialSections(reviewContent)){
+    html += '<div class="rounded-2xl border border-gray-200 bg-white/90 p-4"><p class="text-sm font-bold text-gray-900">'+escapeEditorialText(section.heading)+'</p>';
+    if(section.body) html += '<p class="mt-2 text-sm leading-7 text-gray-700">'+escapeEditorialText(section.body)+'</p>';
+    if(section.bullets.length){
+      html += '<ul class="mt-3 space-y-2 text-sm leading-6 text-gray-700">';
+      for(const bullet of section.bullets) html += '<li class="flex gap-2"><span class="mt-2 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-primary"></span><span>'+escapeEditorialText(bullet)+'</span></li>';
+      html += '</ul>';
+    }
+    html += '</div>';
+  }
+  return html;
+}
+
 export function getPublicProductPageCallout(): {
   eyebrow: string;
   title: string;

@@ -125,6 +125,8 @@ async function main() {
   const seen = new Set();
   const groups = new Map();
   const collectHotPaths = process.argv.includes("--hot-paths");
+  const previewCohort = process.argv.includes("--preview-cohort");
+  if (previewCohort && (!expectedVersion || collectHotPaths)) throw new Error("Preview cohort requires exact version and excludes hot-path enrollment planning");
   if (collectHotPaths && !expectedVersion) throw new Error("Hot-path planning requires EXPECTED_WORKER_VERSION");
   const hotPaths = new Map();
 
@@ -184,7 +186,22 @@ async function main() {
       if (String(rawPath).includes("__cpuqa") ||
           String(request.headers?.["user-agent"] ?? "").includes("DealsRkyReleaseQA")) { excludedProbe++; continue; }
       if (worker.truncated) truncatedInvocations++;
-      const route = classifyProductionRoute(rawPath, worker.eventType);
+      let route = classifyProductionRoute(rawPath, worker.eventType);
+      if (previewCohort) {
+        let url;
+        // Observability may expose only request.path rather than the full URL.
+        // The exact deployment ID is mandatory; relative paths are resolved
+        // only against the known isolated Preview, never a production origin.
+        try { url = new URL(rawPath, "https://cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev"); } catch { excludedProbe++; continue; }
+        // Invocation telemetry may use an internal routing origin. The exact
+        // Preview version was checked above; do not infer it from the URL.
+        if (route === "product") {
+          const reasons = classifyProductPublicationEligibility(rawPath, request.method, request.headers);
+          // Eligibility is NOT proof of a HIT; report it separately from bypass.
+          route = reasons.includes("cache-control") || reasons.includes("pragma") ? "product-native-bypass" : reasons.includes("eligible") ? "product-eligible" : "product-other";
+        }
+        if (url.pathname === "/__preview/publication-tick") route = "preview-publication-tick";
+      }
       const key = version + " " + route;
       const group = groups.get(key) ?? {
         version,
@@ -209,7 +226,7 @@ async function main() {
       if (worker.truncated) group.truncated++;
       const method = String(request.method ?? "unknown").toUpperCase();
       group.methods.set(method, (group.methods.get(method) ?? 0) + 1);
-      if (route === "product") {
+      if (route === "product" || route.startsWith("product-")) {
         const reasons = classifyProductPublicationEligibility(rawPath, method, request.headers);
         for (const reason of reasons) {
           group.publicationEligibility.set(reason, (group.publicationEligibility.get(reason) ?? 0) + 1);
@@ -253,7 +270,7 @@ async function main() {
       p95Ms: Number(percentile(values, 0.95).toFixed(3)),
       maxMs: Number(values.at(-1).toFixed(3)),
       methods: Object.fromEntries([...group.methods.entries()].sort(([left], [right]) => left.localeCompare(right))),
-      publicationEligibility: group.route === "product"
+      publicationEligibility: (group.route === "product" || group.route.startsWith("product-"))
         ? Object.fromEntries([...group.publicationEligibility.entries()].sort(([left], [right]) => left.localeCompare(right)))
         : undefined,
       bodyBytes: bodyBytes.length ? {
@@ -291,6 +308,7 @@ async function main() {
     scriptName: SCRIPT_NAME,
     calls,
     expectedVersion,
+    previewCohort,
     source: "workers-observability-invocations",
     maxQueries: MAX_ROUTE_TELEMETRY_QUERIES,
     minimumWindowMs: MIN_ROUTE_TELEMETRY_WINDOW_MS,
