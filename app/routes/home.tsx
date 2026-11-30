@@ -131,7 +131,6 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   ]);
   const allRows = (metadataResults[3] as D1Result<CollectionProductRow>).results ?? [];
   const topRows = (metadataResults[4] as D1Result<CollectionProductRow>).results ?? [];
-  const trendingRows = topRows;
   const postsResult = metadataResults[0] as D1Result<PublicBlogCardRow>;
   const comparisonResult = metadataResults[1] as D1Result<PublicBlogCardRow>;
   const siteBranding = (metadataResults[2]?.results?.[0] ?? null) as HomeLoaderData["siteBranding"];
@@ -167,10 +166,13 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     }));
   }
 
+  // Both sections intentionally use the same six ranked rows. Share their
+  // immutable loader objects so React Router can serialize references once.
+  const rankedProducts = toPublicCollectionRows(visibleTopRows);
   return {
     allProducts: toPublicCollectionRows(allRows),
-    trendingProducts: toPublicCollectionRows(trendingRows),
-    topProducts: toPublicCollectionRows(visibleTopRows),
+    trendingProducts: rankedProducts,
+    topProducts: rankedProducts,
     latestProducts: toPublicCollectionRows(latestRows),
     latestAvailable,
     comparisonGroups: comparisonGroups.map(group => ({

@@ -86,11 +86,20 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
   // ECMAScript trim whitespace, not SQLite's default ASCII-space-only trim.
   const [matchesResult, relatedResult] = await env.DB.batch<ProductRow | RelatedProductRow>([
     env.DB.prepare(`
-      SELECT id, asin, title, image_url, category, marketplace, review_content, product_images
+      WITH chosen AS MATERIALIZED (
+        SELECT id FROM products
+        WHERE asin = ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
+        ORDER BY CASE WHEN marketplace COLLATE BINARY = ?2 THEN 0 ELSE 1 END,
+                 created_at DESC, id DESC
+        LIMIT 1
+      )
+      SELECT id, asin, title, image_url, category, marketplace,
+        CASE WHEN id = (SELECT id FROM chosen) THEN review_content END AS review_content,
+        CASE WHEN id = (SELECT id FROM chosen) THEN product_images END AS product_images
       FROM products
-      WHERE asin = ? AND is_active = 1 AND status = 'active' AND is_adult = 0
+      WHERE asin = ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
       ORDER BY created_at DESC, id DESC
-    `).bind(asin),
+    `).bind(asin, requestedMarketplace ?? null),
     env.DB.prepare(`
       WITH selected AS MATERIALIZED (
         SELECT category

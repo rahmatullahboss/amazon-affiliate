@@ -21,6 +21,11 @@ describe("batched public product detail", () => {
     await db.batch(rows.map(([id, asin, market, category, created, active, status, adult]) =>
       db.prepare("INSERT INTO products(id,asin,title,image_url,marketplace,category,created_at,is_active,status,is_adult) VALUES(?,?,?,'/favicon.svg',?,?,?,?,?,?)")
         .bind(id, asin, "Fixture " + id, market, category, created, active, status, adult)));
+    const editorial = "Long market-specific editorial ".repeat(500);
+    await db.batch([
+      db.prepare("UPDATE products SET review_content=?, product_images=? WHERE id=94101").bind(editorial+"US", '["/us-gallery.webp"]'),
+      db.prepare("UPDATE products SET review_content=?, product_images=? WHERE id=94102").bind(editorial+"CA", '["/ca-gallery.webp"]'),
+    ]);
     const visibility = "is_active=1 AND status='active' AND is_adult=0";
     for (const [asin, market] of [
       ["BATCHQA001", "US"], ["BATCHQA001", "ca"], ["BATCHQA001", "UK"],
@@ -34,7 +39,7 @@ describe("batched public product detail", () => {
         : await db.prepare(`SELECT id,asin,title,image_url,category,marketplace FROM products WHERE asin!=? AND ${visibility} ORDER BY created_at DESC LIMIT 12`).bind(asin).all();
       let detailBatches = 0;
       const measuredDb = new Proxy(db, { get(target, prop) {
-        if (prop === "batch") return (statements: D1PreparedStatement[]) => { detailBatches++; return target.batch(statements); };
+        if (prop === "batch") return async (statements: D1PreparedStatement[]) => { detailBatches++; const results = await target.batch<{id:number;review_content:string|null;product_images:string|null}>(statements); for (const row of results[0].results) { if (row.id !== selected.id) { expect(row.review_content).toBeNull(); expect(row.product_images).toBeNull(); } } return results; };
         const value = Reflect.get(target, prop);
         return typeof value === "function" ? value.bind(target) : value;
       } });

@@ -15,7 +15,8 @@ query GetWorkersAnalytics($accountTag: string, $datetimeStart: string, $datetime
         filter: {
           scriptName: $scriptName
           datetime_geq: $datetimeStart
-          datetime_leq: $datetimeEnd
+          datetime_lt: $datetimeEnd
+          isPreview: 0
         }
       ) {
         sum {
@@ -68,7 +69,7 @@ export function parseObservationWindows(args) {
 }
 
 function finiteMetric(value, label) {
-  const number = Number(value);
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
   if (!Number.isFinite(number) || number < 0) {
     throw new Error("Cloudflare response has an invalid " + label);
   }
@@ -161,15 +162,16 @@ async function queryWindow(window, options) {
   if (!account) throw new Error("Cloudflare Analytics returned no matching account");
   const summary = summarizeVersionRows(account.workersInvocationsAdaptive);
   const expectedVersion = options.expectedVersion || null;
+  const expectedVersionMetrics = expectedVersion === null ? null : summary.versions.find(row => row.version === expectedVersion) ?? null;
   return {
     from: window.from,
     to: window.to,
     scriptName: options.scriptName,
     ...summary,
     expectedVersion,
-    expectedVersionMatch: expectedVersion === null
-      ? null
-      : summary.aggregate?.version === expectedVersion,
+    expectedVersionMetrics,
+    expectedVersionMatch: expectedVersion === null ? null : expectedVersionMetrics !== null,
+    singleVersionDeployment: summary.versions.length === 1,
     aggregateMedianBelow10Ms: summary.aggregate ? summary.aggregate.p50Ms < 10 : false,
   };
 }
