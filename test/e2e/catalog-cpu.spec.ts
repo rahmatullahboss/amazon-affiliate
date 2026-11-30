@@ -69,6 +69,37 @@ test("homepage keeps header channels and hides only footer channels across clien
   await expect(footer.getByRole("link",{name:"Telegram"})).toHaveAttribute("href","https://t.me/qa_fixture");
 });
 
+test("compact and standard card CSS preserves responsive computed styles and internal navigation", async ({page,isMobile}) => {
+  await page.goto("/deals?market=US");
+  const card=page.locator("article.pc-compact-outer").first();
+  await expect(card).toBeVisible();
+  const styles=await card.evaluate(el=>{
+    const s=getComputedStyle(el);
+    const style=(selector:string)=>getComputedStyle(el.querySelector(selector)!);
+    const title=style(".pc-compact-title"), cta=style(".pc-compact-cta");
+    return {display:s.display,direction:s.flexDirection,minWidth:s.minWidth,padding:s.paddingTop,
+      radius:s.borderTopLeftRadius,titleSize:title.fontSize,clamp:title.webkitLineClamp,
+      category:style(".pc-compact-category").display,badge:style(".pc-compact-badge").display,
+      ctaSize:cta.fontSize,desktopLabel:style(".pc-compact-cta span:last-child").display,
+      mobileLabel:style(".pc-compact-cta span:first-child").display};
+  });
+  expect(styles).toMatchObject(isMobile?
+    {display:"flex",direction:"column",minWidth:"0px",padding:"6px",radius:"12px",titleSize:"11px",clamp:"3",category:"none",badge:"none",ctaSize:"10px",desktopLabel:"none",mobileLabel:"block"}:
+    {display:"flex",direction:"column",minWidth:"0px",padding:"16px",radius:"24px",titleSize:"16px",clamp:"2",category:"block",badge:"block",ctaSize:"14px",desktopLabel:"block",mobileLabel:"none"});
+  const detail=card.locator('a[href^="/deals/"]').first();
+  await page.evaluate(()=>{(window as Window & {qaCardNavigation?:boolean}).qaCardNavigation=true});
+  await detail.click();
+  await expect(page).toHaveURL(/\/deals\/[A-Z0-9]{10}/);
+  expect(await page.evaluate(()=>(window as Window & {qaCardNavigation?:boolean}).qaCardNavigation)).toBe(true);
+  await page.goto("/category/qa-catalog?market=US");
+  const standard=page.locator(".pc-standard-outer").first();
+  await expect(standard).toBeVisible();
+  expect(await standard.evaluate(el=>{
+    const s=getComputedStyle(el);
+    return {display:s.display,padding:s.paddingTop,radius:s.borderTopLeftRadius};
+  })).toEqual({display:"block",padding:"20px",radius:"28px"});
+});
+
 test("mobile floating CTA renders the fixture product's original tracking tag", async ({ page,isMobile }) => {
   test.skip(!isMobile,"Mobile floating CTA acceptance");
   const response=await page.goto("/deals/Q000000001?market=US");
