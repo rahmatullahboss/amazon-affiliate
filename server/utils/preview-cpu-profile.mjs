@@ -1,8 +1,10 @@
 // Smooth weighted round-robin preserves each route's declared count in a cycle,
 // without clustering all products or all webhooks at one end of the window.
+/** @param {string} value @returns {string[]} */
 export function parseRouteMix(value) {
-  const allowed = new Set(["product", "home", "article", "collection", "webhook"]);
+  const allowed = new Set(["product", "api", "home", "article", "collection", "webhook"]);
   const seen = new Set();
+  /** @type {Array<{route:string,weight:number,credit:number}>} */
   const entries = value.split(",").map(item => {
     const match = /^([a-z]+):([1-9][0-9]*)$/.exec(item);
     if (!match || !allowed.has(match[1]) || seen.has(match[1])) throw new Error("Invalid or duplicate mixed route weight");
@@ -24,7 +26,7 @@ export function parseRouteMix(value) {
 /** @typedef {{ method?: string, headers?: Record<string, string>, body?: string }} PreviewRequestInit */
 /** @typedef {{ url: string, init: PreviewRequestInit }} PreviewRouteRequest */
 
-/** @param {"home" | "product" | "article" | "collection" | "webhook" | "scheduler"} route @param {string} baseUrl @param {number} sequence @param {string} webhookSecret @param {"native-ssr" | "snapshot-miss" | "snapshot-hit" | "mixed" | "publication-tick"} mode @param {string} productPath @param {string} [publisherAuth] @returns {PreviewRouteRequest} */
+/** @param {"home" | "product" | "api" | "article" | "collection" | "webhook" | "scheduler"} route @param {string} baseUrl @param {number} sequence @param {string} webhookSecret @param {"native-ssr" | "snapshot-miss" | "snapshot-hit" | "mixed" | "publication-tick"} mode @param {string} productPath @param {string} [publisherAuth] @returns {PreviewRouteRequest} */
 export function createRouteRequest(route, baseUrl, sequence, webhookSecret, mode, productPath, publisherAuth = "") {
   const url = new URL(baseUrl);
   /** @type {Record<string, string>} */
@@ -65,6 +67,11 @@ export function createRouteRequest(route, baseUrl, sequence, webhookSecret, mode
   }
 
   /** @type {Record<string, string>} */
+  if (route === "api") {
+    url.pathname = "/api/public/products/featured";
+    url.search = "";
+    return { url: url.toString(), init: { method: "GET", headers: { ...commonHeaders, accept: "application/json" } } };
+  }
   const paths = {
     home: "/",
     product: productPath,

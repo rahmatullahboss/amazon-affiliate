@@ -1,88 +1,61 @@
-# Active Context — Amazon Affiliate
+# Active Context — DealsRky Bridge (2026-12-01)
 
-> Updated: 2026-07-13
-> CodexPro reads this on every `workspace_summary` call. Keep current.
+## Assignment
+Continue complete DealsRky Bridge Production CPU optimization, canonical PR #29 integration, independent acceptance, and guarded Production release. Owner's binding goal: actual Cloudflare Production Workers Analytics execution CPU median continuously below 10 ms, while preserving SEO, affiliate tracking, product data/freshness, webhook behavior, rendering, security, and tenant isolation. The owner explicitly authorized the guarded release after mandatory gates; that authorization does not waive independent review or safety gates.
 
-## Current task
+## Current truth — not complete
+- Production Worker: dealsrky-bridge.
+- Latest deployment readback: version e7a05c47-690a-43b9-b1b3-6e99843e0006 at 100% traffic.
+- Production publication remains OFF. No Production D1 migration, asset bridge activation, traffic change, or deployment occurred in this continuation.
+- Latest exact-version Workers Analytics:
+  - 04:30–05:00 UTC: 118 requests, P50 16.772 ms, P95 64.654 ms, P99 85.757 ms, 0 errors.
+  - 05:00–05:30 UTC: 101 requests, P50 32.342 ms, P95 75.518 ms, P99 119.909 ms, 0 errors.
+- Latest 05:00–05:30 UTC route cohort: 102 events; no truncation/incomplete/duplicate/excluded versions. Product 89 requests / 87.49% CPU share / P50-P95-max 34/66/132 ms. Sheet webhook 4 requests / 7.78% CPU share / P50-P95 59.5/78 ms. Collection 1/75 ms; Article 1/35 ms; other 4; scheduled 1. API classifier named only the webhook path; do not guess other API paths.
+- Product Detail is the primary optimization target. Webhook remains the next material hotspot.
 
-Continue the DealsRky production CPU acceptance work in isolated branch perf/dealsrky-product-read-cpu-20261129. Target: actual aggregate Cloudflare Workers Production Median CPU below 10 ms across multiple version-matched, non-overlapping windows, without correctness, SEO, affiliate, security or error regressions. PR #29 is Draft and must remain Draft pending independent review. No Production migration, binding/flag change, canary, merge or deployment without independent review and explicit owner authorization.
+## Git and canonical PR
+- Repository: rahmatullahboss/amazon-affiliate.
+- Remote Main: d2c24fb157abbfe116d1964b5cdd0831438da87d.
+- Canonical PR #29: https://github.com/rahmatullahboss/amazon-affiliate/pull/29
+- PR branch: review/dealsrky-publication-cpu-20261129.
+- Latest remote PR HEAD: 926deed92cd0375a2690d311e518fdd5cc7a550a; Draft, unmerged, no independent reviews.
+- Local continuation branch: task/dealsrky-representative-preview-20261201.
+- Local HEAD: 390bf40ae8519224ba60a1d8df916228a6752d41; tree 54136984d6381311ebf667313a32c2c232a3f0a6, byte-identical to last remote PR tree.
+- Current source/test/docs changes are uncommitted. Local direct git push previously failed due missing HTTPS credential prompt. Use authenticated GitHub connector and byte-exact blob/tree comparison, then non-force update_ref with expected SHA. Do not force push.
+- Numerous unrelated historical worktrees exist; preserve them. The current task worktree is .worktrees/dealsrky-pr29-acceptance-20261201. Do not clean other worktrees.
 
-## 2026-08-24 — Public page ad scripts
+## Preview
+- Isolated Preview D1: dealsrky-cpu-preview-20261130; exact database ID guarded by scripts/qa-seed-preview-realistic-catalog.mjs.
+- Isolated Preview R2: dealsrky-cpu-preview-snapshots-20261130; isolated KV.
+- Last deployed Preview version: da7e98b7-cecf-4141-938e-d271044816a1. The latest API provenance code has not yet been deployed.
+- Preview synthetic catalog fixture is now seeded and all aggregate checks pass: 5,154 products; title avg/max 126.072/346; editorial avg/max 895.322/1,092; description 4,246 rows / avg 659.039 / max 2,000; gallery avg/max 500.930/961; market distribution US 3,826, UK 287, IT 53, FR 97, ES 128, DE 583, CA 180; 5,203 affiliate mappings (5,108 active, 95 inactive); 15 active tags, 9 active agents; 100/100 synthetic P-ASINs have active US mappings.
+- Pre-seed Preview SQL export and post-seed receipt are in ignored .artifacts/preview-cpu. Never commit backups or credentials.
+- The old Preview CPU rows (HIT 1.203 ms, native 6.788 ms, MISS 7.769 ms, mixed 1.200 ms) are not representative because the previous fixture had very short titles/editorial and empty descriptions/galleries. Remeasure after deploying the new candidate and regenerating snapshots.
 
-- Implemented on isolated branch `codex/public-page-ad-scripts-20260824` in `.worktrees/public-page-ad-scripts-20260824`.
-- Public web pages load the exact supplied popunder, native banner, and bottom-of-body scripts through `app/components/PublicAds.tsx` and `app/routes/public-layout.tsx`.
-- Native Capacitor, admin, portal, tracking/bridge redirect, and affiliate CTA flows remain outside the ad boundary.
-- Focused unit test: 2/2 passed. Full unit suite: 52 files / 275 tests passed. Browser ad boundary: desktop + mobile 2/2 passed.
-- Typecheck is blocked by pre-existing `workers/app.ts` `Env`/`JWT_SECRET` mismatch. Build passed. Existing storefront E2E has 4 pass, 1 skip, 1 unrelated local-data CTA failure.
-- No production deployment, push, DNS, remote D1 mutation, or affiliate tracking change was performed.
+## Current source changes
+- workers/app.ts adds Preview-only exact deployment provenance to public-read JSON API responses; Production response body/status unchanged.
+- server/utils/preview-cpu-profile.mjs and scripts/qa-preview-cpu-profile.mjs support public JSON API workload and weighted mixed route traffic.
+- scripts/qa-production-route-cohort.mjs safely classifies API route patterns without leaking query/body/user values.
+- Added deterministic synthetic Preview catalog SQL fixture and fail-closed seed wrapper.
+- docs/dealsrky-preview-acceptance-20261201.md updated with current evidence and measurement corrections.
+- Full plan/spec: docs/superpowers/specs/2026-12-01-dealsrky-production-cpu-optimization-spec.md and docs/superpowers/plans/2026-12-01-dealsrky-production-cpu-optimization-plan.md.
 
-## Branch / worktree
+## Regression
+- Unit: 47 files / 227 tests PASS.
+- API: 46 files / 157 tests PASS.
+- Browser: 9 PASS / 1 expected desktop skip.
+- TypeScript, clean build, focused route/harness tests PASS.
+- Existing evidence remains: 194/194 historical asset byte parity, 220-file bilateral staging, 78,428-row disposable D1 restore/rollback rehearsal, zero FK violations. No Production asset activation/migration.
 
-- Active candidate branch: perf/dealsrky-product-read-cpu-20261129. Check git rev-parse HEAD for the current local commit; source/test/evidence changes were committed and published to PR #29 by safe fast-forward commits.
-- PR #29 remote branch: review/dealsrky-publication-cpu-20261129. Check the live GitHub PR head before continuing; local and remote commit IDs may differ while the source tree matches. Never force-push. PR remains Draft.
-- Separate publication worktree .worktrees/dealsrky-pr29-publish-20261130 is an older detached local cherry-pick from the first publication and is not authoritative; preserve unless explicitly authorized to remove.
-- Configured parent workspace remains an unrelated dirty release/dealsrky-blog-analytics-20261109 worktree. Preserve it.
-- Generated Playwright report/test-results changes remain unstaged in the candidate worktree; do not include them in commits.
-- No Production deployment was performed; deploy only after explicit owner authorization.
+## Mandatory measurement correction
+For 64 matched 25-row webhook requests: payload/response 5,977/11,669 bytes; profiler sampled CPU P50/P95/max 1.808/3.369/4.006 ms; raw active CPU P50/P95/mean 9.609/15.006/9.166 ms; wall P50/P95 20.147/26.142 ms; D1 batches 2; failures 0. Sampling gaps/clamping mean sampled CPU is not true execution CPU. Raw active CPU and wall time are not authoritative Cloudflare Analytics CPU. The 173.851 ms sampled outlier remains unexplained until proven.
 
-## Files touched this session
-
-- `server/services/admin-sheet-row-sync.ts`
-  - Supports switching to existing tags, creating new tags, and reactivating inactive agents/tags from Admin Sheet input.
-  - Preserves the previous global tracking tag instead of renaming it.
-  - Keeps the website mapping authoritative when the sheet value has not intentionally changed.
-  - Writes safe audit-log entries for auto-created agents and tracking tags.
-- `test/unit/admin-sheet-row-sync.test.ts`
-  - Added coverage for auto-created agents/tags, existing-agent tag creation, and same-agent mapping reconciliation.
-  - Fixed a test fixture that incorrectly created a second active site-primary US tag, violating the unique marketplace constraint.
-- `docs/superpowers/specs/2026-06-25-admin-sheet-row-sync-design.md`
-  - Updated the synchronization behavior documentation.
-- `active-context.md`
-  - Updated session state and verification evidence.
-
-## Product-page disclosure request
-
-- `app/routes/product-detail.tsx` already renders the Amazon affiliate disclosure inside the shared highlighted destination/pricing callout and does not render a second disclosure below the `View on Amazon` CTA.
-- Because the shared `/deals/:asin` route is used for dynamic product pages, the existing source already applies this placement to all product pages.
-
-## Verification
-
-- Initial full test run exposed one invalid test fixture: a second active `is_site_primary = 1` US tag violated `idx_tracking_ids_site_primary_marketplace`.
-- Targeted test: `test/unit/admin-sheet-row-sync.test.ts` — 11/11 passed.
-- Full test suite: 44 files, 245 tests passed.
-- `npm run typecheck` passed.
-- `npm run build` passed.
-- `git diff --check` passed.
-
-## Git result
-
-- Feature commit: `2687ac1` — `feat: sync and create tracking tags from admin sheet`.
-- Pushed successfully to `origin/master`.
-
-## Pending decisions / next concrete step
-
-- Finish read-only review of the current CPU candidate, commit only source/tests/docs (exclude generated Playwright artifacts), and publish to PR #29 without rewriting remote history.
-- Obtain an independent review receipt; none is currently recorded.
-- Production Analytics remains above target in every recent window. Publication snapshot pilot is OFF and its D1 tables/bindings are absent from the active Worker; no rollout is authorized.
-- Confirm Production migration/binding/flag/canary authorization with the owner after independent review. Do not deploy without explicit instruction.
-
-## Operational reminders
-
-- CodexPro MCP is live at `https://aff.online-bazar.top/mcp?codexpro_token=[REDACTED_SECRET]`
-- Profile: `~/.codexpro/profiles/05ebc342a8080fb254121b0d.json`. Mode `agent`, write `workspace`, bash `full`, auth on.
-- Local MCP: `http://127.0.0.1:8790/mcp`.
-- Daily use: `cd "/Users/rahmatullahzisan/Desktop/Dev/Amazon affiliate" && codexpro start`.
-
-## 2026-11-30 — CPU continuation evidence
-
-- Production Worker version e7a05c47-690a-43b9-b1b3-6e99843e0006 (v329) remains at 100%; publication and blog generation OFF.
-- Seven additional non-overlapping Production windows (20:30–23:15 UTC) all had zero errors but P50 CPU 12.196–45.591 ms; the <10 ms gate failed every time.
-- Route cohort 20:30–22:30 UTC: 127 product requests consumed 65.4% of sampled route CPU (P50/P95 32/69 ms). Revised Accept handling makes 120/127 eligible for the public HTML snapshot path; 7 no-cache and 6 pragma requests bypass.
-- Local matched benchmarks: 109-event candidate materially improved vs baseline; 77-event candidate remained mixed. Neither substitutes for Production analytics.
-- Verification: unit 46 files/219 tests PASS; API 45 files/152 tests PASS; focused 15 files/50 tests PASS; typecheck, clean build, Wrangler dry-run PASS; isolated catalog browser 7 PASS/1 skip. Default storefront E2E could not start due container uv_interface_addresses error 97. A combined Vitest run was SIGTERM; unit and API suites passed separately.
-- Admin Sheet no-op invalidation was reviewed for inactive-owner reactivation. A new test reproduced stale-cache risk; the implementation now invalidates when owner resolution/reactivation is attempted even if product/mapping writes report no changes.
-- Remote D1 has no public_render_* tables. Active Worker has no snapshot/version binding or publication flags. A private R2 snapshot bucket was created during earlier prep but is not bound to the active Worker; object inventory not checked.
-- Generated Playwright report/test-results files are dirty; do not stage them with code changes.
-- PR #29 has no requested reviewers, reviews or inline review threads. No merge, Production migration, binding/flag/traffic change, canary or deployment.
-
-> This file is updated by the agent at the end of every turn so the next session has fresh state.
+## Next execution steps
+1. Commit current source, harness, fixture, regression and evidence; update PR #29 byte-exactly without force.
+2. Deploy new exact Preview candidate with PUBLIC_RENDER_PUBLICATION=on and PUBLICATION_CATALOG_SYNC=on, exact version headers and isolated resources.
+3. Run authenticated scheduler ticks, enroll all 5,154 products, verify all 100 synthetic P paths have exact-version snapshots, and validate R2 revision/body integrity.
+4. Run realistic cold/warm native SSR, HIT/MISS, homepage, article, collection, public JSON API, 25-row webhook, scheduler and mixed traffic. Require >=95% Analytics coverage; collect valid remote profiles for attribution only.
+5. Optimize measured Product Detail, related D1 reads, SSR/encoding/GC, webhook and scheduler hot paths with output/security/affiliate parity.
+6. Resolve authorized independent reviewer access. Previous OpenCode gateway missing CLOUDFLARE_GATEWAY_ID; gateway listing 403/10000; Workers AI unauthorized 10000. GitHub PR currently has no reviews. Do not self-approve.
+7. Only after all gates, activate bilateral asset bridge, apply any required forward-only migration, canary, guarded rollout and authenticated live verification.
+8. Require multiple consecutive separate 30-minute Production Analytics windows on the exact deployed version with P50 <10 ms each and overall representative P50 <10 ms. Continue iterations otherwise.

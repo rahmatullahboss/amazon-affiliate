@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyProductionRoute,
+  classifySafeApiPath,
   classifyProductPublicationEligibility,
   requestBodyBytes,
   selectInvocationSummary,
@@ -26,6 +27,14 @@ describe("production route cohort classifier", () => {
     expect(classifyProductionRoute("/api/public/products/category/electronics?market=US", "fetch")).toBe("public-read-category");
     expect(classifyProductionRoute("/api/public/unlisted", "fetch")).toBe("public-read-other");
     expect(classifyProductionRoute("/api/internal/write", "fetch")).toBe("api-other");
+  });
+
+  it("retains only safe, parameter-redacted API route classes", () => {
+    expect(classifySafeApiPath("/api/public/products/featured?token=secret")).toBe("/api/public/products/featured");
+    expect(classifySafeApiPath("https://dealsrky.com/api/public/products/category/electronics?market=US")).toBe("/api/public/products/category/:slug");
+    expect(classifySafeApiPath("/api/webhooks/sheet-row-sync?secret=never-output")).toBe("/api/webhooks/sheet-row-sync");
+    expect(classifySafeApiPath("/api/internal/users/123456?email=private")).toBe("/api/:group/:route");
+    expect(classifySafeApiPath("/api/health")).toBe("/api/health");
   });
 
   it("matches the production snapshot eligibility contract without retaining header values", () => {

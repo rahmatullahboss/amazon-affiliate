@@ -303,7 +303,10 @@ export default {
     // module graph. All other methods and paths retain original dispatch.
     if(isPublicReadApiRequest(request.method,url.pathname)){
       const {publicReadApi}=await import("../server/public-read-api");
-      return publicReadApi.fetch(request,env,ctx);
+      if(String(env.ENVIRONMENT)!=="preview") return publicReadApi.fetch(request,env,ctx);
+      const response=await publicReadApi.fetch(request,env,ctx);
+      applyPreviewVersion(response.headers,env);
+      return response;
     }
     // Measured live webhook cohort does not require admin/auth/blog routers.
     if(isSheetRowWebhookRequest(request.method,url.pathname)){

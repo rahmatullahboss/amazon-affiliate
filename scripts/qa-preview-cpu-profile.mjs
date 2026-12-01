@@ -22,7 +22,7 @@ function parseArgs(argv) {
   return result;
 }
 
-const MIXED_ROUTES = ["product", "product", "home", "product", "home", "article", "collection", "webhook"];
+const MIXED_ROUTES = ["product", "product", "api", "home", "product", "api", "article", "collection", "webhook"];
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -44,8 +44,8 @@ async function main() {
   const latestTarget = args["latest-target"] === true;
   const stableOrigin = args["stable-origin"] === true || latestTarget;
   const concurrency = Number(args.concurrency || 2);
-  if (!["home", "product", "article", "collection", "webhook", "scheduler", "mixed"].includes(route)) {
-    throw new Error("Use --route home|product|article|collection|webhook|scheduler|mixed");
+  if (!["home", "product", "api", "article", "collection", "webhook", "scheduler", "mixed"].includes(route)) {
+    throw new Error("Use --route home|product|api|article|collection|webhook|scheduler|mixed");
   }
   if (!["native-ssr", "snapshot-miss", "snapshot-hit", "mixed", "publication-tick"].includes(mode)) {
     throw new Error("Use --mode native-ssr|snapshot-miss|snapshot-hit|mixed|publication-tick");
@@ -142,6 +142,10 @@ async function main() {
       const body = await response.arrayBuffer();
       const reportedVersion = response.headers.get("x-dealsrky-preview-version");
       if (reportedVersion !== deploymentId) throw new Error("Missing or mismatched Preview deployment identity");
+      if (selectedRoute === "api" && response.status === 200) {
+        const payload = JSON.parse(new TextDecoder().decode(body));
+        if (!Array.isArray(payload) || payload.length !== 8 || payload.some(row => !row || typeof row.asin !== "string" || typeof row.title !== "string")) throw new Error("Public featured API response parity failed");
+      }
       if (selectedRoute === "webhook" && response.status === 200) {
         const payload = JSON.parse(new TextDecoder().decode(body));
         if (payload.status !== "ok" || !Array.isArray(payload.results) || payload.results.length !== 25 || payload.results.some(row => row.status !== "existing")) throw new Error("Webhook response parity failed");
@@ -171,9 +175,11 @@ async function main() {
         observedProductPaths.add(requestedProduct);
         (publication?.toUpperCase() === "HIT" ? observedHitPaths : observedMissPaths).add(requestedProduct);
       }
-      if (publication?.toUpperCase() === "HIT") publicationCounts.hit += 1;
-      else if (publication) publicationCounts.notHit += 1;
-      else publicationCounts.missing += 1;
+      if (selectedRoute === "product") {
+        if (publication?.toUpperCase() === "HIT") publicationCounts.hit += 1;
+        else if (publication) publicationCounts.notHit += 1;
+        else publicationCounts.missing += 1;
+      }
       if (response.status !== 200) failures += 1;
       if (mode === "snapshot-hit" && publication?.toUpperCase() !== "HIT") failures += 1;
       if (expectedMixedHit !== null && (publication?.toUpperCase() === "HIT") !== expectedMixedHit) failures += 1;

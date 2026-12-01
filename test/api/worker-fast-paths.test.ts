@@ -25,6 +25,21 @@ describe("Worker optimized dispatch", () => {
     expect(original.headers.get("x-dealsrky-preview-version")).toBeNull();
     expect(preview.headers.get("x-dealsrky-preview-version")).toBe(version.id);
   });
+  it("labels exact-version Preview public-read API responses without changing Production", async () => {
+    const ctx = {waitUntil: () => undefined} as never;
+    const req = () => new Request("https://preview.invalid/api/public/products/featured",{headers:{accept:"application/json"}});
+    const version = {id:"preview-version-qa"};
+    const production = await worker.fetch(req(),{...env,ENVIRONMENT:"production",PUBLICATION_VERSION:version} as never,ctx);
+    const preview = await worker.fetch(req(),{...env,ENVIRONMENT:"preview",PUBLICATION_VERSION:version} as never,ctx);
+    const productionBody = await production.text();
+    const previewBody = await preview.text();
+    expect(production.status).toBe(200);
+    expect(preview.status).toBe(production.status);
+    expect(previewBody).toBe(productionBody);
+    expect(Array.isArray(JSON.parse(previewBody))).toBe(true);
+    expect(production.headers.get("x-dealsrky-preview-version")).toBeNull();
+    expect(preview.headers.get("x-dealsrky-preview-version")).toBe(version.id);
+  });
   it("distinguishes unauthorized and disabled publication ticks without exposing a Production route", async () => {
     const ctx = {waitUntil: () => undefined} as never;
     const auth = ["preview","test","0123456789","abcdefghijklmnop"].join("-");

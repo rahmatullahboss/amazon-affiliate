@@ -41,3 +41,49 @@ Migration SHA256:
 Bilateral staging receipt .artifacts/asset-bridge/receipt-ctPbYo: live historical assets 194/194 byte parity; union 220 files; candidate manifest 7d8caebb685d9590b8152d4eac1153d772050f672bcc21ff53694728a9ee9e18; union d613921b2c8ef866c56dddd459f96d7977f371a00810a4d9ffa7e6ad70fbae50; both old-code and candidate Wrangler dry-run passed. Old-code bridge not activated. Live bilateral compatibility and full production catalog coverage not yet established.
 
 Independent review: existing OpenCode gateway path failed missing CLOUDFLARE_GATEWAY_ID; gateway listing returned 403/10000; existing Workers AI path unauthorized 10000. GitHub CLI unauthenticated; connected GitHub PR readback works, no independent review received. No self approval or permission bypass. Keep draft canonical PR, master and Production unchanged until required independent and performance/rollout gates pass. Do not transfer backup or private credentials to Preview or Git.
+
+## 2026-12-01 — realistic Preview dataset and API provenance correction
+
+The earlier exact-version Preview CPU rows (HIT 1.203 ms, native 6.788 ms, MISS 7.769 ms, weighted mix 1.200 ms) remain valid observations of the old synthetic fixture only. They are **superseded for representative Product/route qualification**: the previous Preview data had 34-character titles, 1.6-character editorial content, and empty descriptions and galleries, unlike Production. They are not Production acceptance.
+
+Before changing the isolated Preview D1, a read-only SQL export was preserved:
+- .artifacts/preview-cpu/before-realistic-catalog-20261201.sql
+- SHA-256 40af9f8a94ed256d7a1678a6b23c7f4d44ab5baadb31ed0b6b17d90b9fd4e109
+
+The guarded synthetic-only fixture was applied using scripts/qa-seed-preview-realistic-catalog.mjs, which verifies the exact Preview D1 name/ID and Preview-only config:
+- Receipt .artifacts/preview-cpu/realistic-catalog-20261201.json
+- SHA-256 33336c04a235721268ca2cf3c02d548da9f917cfb5e6d134cc992b3990fde562
+- 5,154 products; title average/max 126.072/346 chars; review average/max 895.322/1,092; description rows/average/max 4,246/659.039/2,000; gallery JSON average/max 500.930/961.
+- Marketplace distribution: US 3,826; UK 287; IT 53; FR 97; ES 128; DE 583; CA 180.
+- Affiliate mappings 5,203 total, 5,108 active, 95 inactive, 5,154 distinct products. Tracking tags: CA/DE/ES/FR/IT/UK two each, US three; 15 active tags, 9 active agents, zero site-primary tags. All 100 synthetic P-ASINs have an active US mapping.
+- No Production D1, Worker, R2, or traffic allocation was changed.
+
+Current source changes add exact Preview deployment provenance to public-read JSON API responses without changing Production response body/status, add API route workload support, and add a redacted API route-class collector. The API route test verifies Preview version identity and Production parity.
+
+Regression on the current source tree: unit 47 files / 227 tests PASS; API 46 files / 157 tests PASS; browser 9 PASS / 1 expected skip; TypeScript, clean build, focused route/harness tests PASS. These results supersede the earlier 226/156 counts for the current source.
+
+The currently deployed Preview Worker remains the previous version da7e98b7-cecf-4141-938e-d271044816a1; the new API provenance source has not yet been deployed. Seed updates invalidate the old snapshot receipts. Next: deploy the new exact candidate version with isolated publication and catalog sync enabled, authenticate scheduler ticks, enroll the full 5,154-product catalog, regenerate the 100 synthetic product snapshots, then run fresh representative HTTP, remote profiling, and exact-version Analytics cohorts.
+
+## Webhook measurement correction (mandatory)
+
+The 64 matched 25-row webhook request historical values are attribution evidence only: payload/response 5,977/11,669 bytes; sampled profiler P50/P95/max 1.808/3.369/4.006 ms; raw active CPU P50/P95/mean 9.609/15.006/9.166 ms; wall P50/P95 20.147/26.142 ms; D1 batches 2; failures 0. Sampling gaps and clamped samples prevent treating sampled CPU as true execution CPU. Raw active CPU and wall time are also not Cloudflare Analytics execution CPU. The 173.851 ms sampled outlier remains unexplained absent root-cause evidence.
+
+## Latest Production readback — 2026-12-01 UTC
+
+Production allocation remains the previous Worker version e7a05c47-690a-43b9-b1b3-6e99843e0006 at 100% traffic; no new Production deployment or D1 write has occurred.
+
+Exact-version Workers Analytics execution CPU:
+| UTC window | Requests | P50 | P95 | P99 | Errors |
+|---|---:|---:|---:|---:|---:|
+|04:30–05:00|118|16.772 ms|64.654 ms|85.757 ms|0|
+|05:00–05:30|101|32.342 ms|75.518 ms|119.909 ms|0|
+
+Both separate 30-minute windows fail the <10 ms median target.
+
+The 05:00–05:30 Workers Observability route cohort contained 102 invocations, exact version match, zero truncated/incomplete/duplicate/excluded events:
+- Product: 89 requests, 87.49% of sampled route CPU, P50/P95/max 34/66/132 ms; 87 eligible publication requests, 2 cache-control bypasses.
+- Sheet webhook: 4 requests, 7.78% CPU share, P50/P95 59.5/78 ms, body bytes 5,352–5,441, zero errors.
+- Collection: 1 request, 75 ms; Article: 1 request, 35 ms; other: 4 requests; scheduled: 1.
+- The route classifier identified 4 `/api/webhooks/sheet-row-sync` requests. The remaining `other` paths are not attributed to a named API endpoint; do not guess.
+
+Product Detail remains the dominant production hotspot. Prior Preview Native SSR results are not representative until remeasured with the newly seeded realistic catalog. Production publication remains OFF and no Production asset bridge has been activated.

@@ -74,6 +74,26 @@ export function classifyProductPublicationEligibility(path, method, headers) {
   return reasons.length ? reasons : ["eligible"];
 }
 
+export function classifySafeApiPath(rawPath) {
+  const raw = String(rawPath ?? "");
+  let pathname = raw.replace(/^https?:\/\/[^/]+/i, "").split(/[?#]/, 1)[0] || "/";
+  if (!pathname.startsWith("/")) pathname = "/" + pathname;
+  const exact = new Set([
+    "/api/webhooks/sheet-row-sync",
+    "/api/public/categories",
+    "/api/public/social-links",
+    "/api/public/products",
+    "/api/public/products/featured",
+    "/api/health",
+  ]);
+  if (exact.has(pathname)) return pathname;
+  if (/^\/api\/public\/products\/category\/[A-Za-z0-9_-]+$/.test(pathname)) return "/api/public/products/category/:slug";
+  if (/^\/api\/webhooks\/[A-Za-z0-9_-]+$/.test(pathname)) return "/api/webhooks/:route";
+  if (/^\/api\/[^/]+\/[^/]+/.test(pathname)) return "/api/:group/:route";
+  if (/^\/api\/[^/]+$/.test(pathname)) return "/api/:route";
+  return "/api/:other";
+}
+
 export function classifyProductionRoute(path, eventType = "fetch") {
   if (eventType === "scheduled") return "scheduled";
   let pathname = "";
@@ -125,10 +145,12 @@ async function main() {
   const seen = new Set();
   const groups = new Map();
   const collectHotPaths = process.argv.includes("--hot-paths");
+  const collectApiPaths = process.argv.includes("--api-paths");
   const previewCohort = process.argv.includes("--preview-cohort");
-  if (previewCohort && (!expectedVersion || collectHotPaths)) throw new Error("Preview cohort requires exact version and excludes hot-path enrollment planning");
-  if (collectHotPaths && !expectedVersion) throw new Error("Hot-path planning requires EXPECTED_WORKER_VERSION");
+  if (previewCohort && (!expectedVersion || collectHotPaths || collectApiPaths)) throw new Error("Preview cohort requires exact version and excludes hot-path enrollment planning");
+  if ((collectHotPaths || collectApiPaths) && !expectedVersion) throw new Error("Path planning requires EXPECTED_WORKER_VERSION");
   const hotPaths = new Map();
+  const apiPaths = new Map();
 
   async function collect(start, end) {
     if (++calls > MAX_ROUTE_TELEMETRY_QUERIES) throw new Error("Bounded query budget exceeded");
@@ -245,6 +267,14 @@ async function main() {
           }
         }
       }
+      if (collectApiPaths && (route.startsWith("api") || route.startsWith("public-read") || route === "sheet-row-webhook") &&
+          status === 200 && worker.outcome === "ok" && !worker.truncated) {
+        const safePath = classifySafeApiPath(rawPath);
+        const entry = apiPaths.get(safePath) ?? { path: safePath, requests: 0, totalCpuMs: 0, errors: 0 };
+        entry.requests++;
+        entry.totalCpuMs += cpuMs;
+        apiPaths.set(safePath, entry);
+      }
       const bodyBytes = requestBodyBytes(request);
       if (bodyBytes !== null) group.bodyBytes.push(bodyBytes);
       if (worker.outcome && worker.outcome !== "ok") group.errors += 1;
@@ -323,6 +353,7 @@ async function main() {
     hotspots: routeSummary,
     results,
     ...(collectHotPaths ? { hotPaths: [...hotPaths.values()].sort((a,b) => b.requests-a.requests || b.totalCpuMs-a.totalCpuMs || a.path.localeCompare(b.path)) } : {}),
+    ...(collectApiPaths ? { apiPaths: [...apiPaths.values()].sort((a,b) => b.requests-a.requests || b.totalCpuMs-a.totalCpuMs || a.path.localeCompare(b.path)) } : {}),
   }));
 }
 
