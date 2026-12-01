@@ -1,8 +1,31 @@
+// Smooth weighted round-robin preserves each route's declared count in a cycle,
+// without clustering all products or all webhooks at one end of the window.
+export function parseRouteMix(value) {
+  const allowed = new Set(["product", "home", "article", "collection", "webhook"]);
+  const seen = new Set();
+  const entries = value.split(",").map(item => {
+    const match = /^([a-z]+):([1-9][0-9]*)$/.exec(item);
+    if (!match || !allowed.has(match[1]) || seen.has(match[1])) throw new Error("Invalid or duplicate mixed route weight");
+    seen.add(match[1]);
+    return { route: match[1], weight: Number(match[2]), credit: 0 };
+  });
+  const total = entries.reduce((sum, entry) => sum + entry.weight, 0);
+  if (!Number.isSafeInteger(total) || total < 2 || total > 512 || entries.length < 2) throw new Error("Mixed route cycle must contain 2-512 requests across at least two routes");
+  const routes = [];
+  for (let i = 0; i < total; i++) {
+    for (const entry of entries) entry.credit += entry.weight;
+    const next = entries.reduce((best, entry) => entry.credit > best.credit ? entry : best);
+    next.credit -= total;
+    routes.push(next.route);
+  }
+  return routes;
+}
+
 /** @typedef {{ method?: string, headers?: Record<string, string>, body?: string }} PreviewRequestInit */
 /** @typedef {{ url: string, init: PreviewRequestInit }} PreviewRouteRequest */
 
-/** @param {"home" | "product" | "article" | "collection" | "webhook"} route @param {string} baseUrl @param {number} sequence @param {string} webhookSecret @param {"native-ssr" | "snapshot-miss" | "snapshot-hit" | "mixed"} mode @param {string} productPath @returns {PreviewRouteRequest} */
-export function createRouteRequest(route, baseUrl, sequence, webhookSecret, mode, productPath) {
+/** @param {"home" | "product" | "article" | "collection" | "webhook" | "scheduler"} route @param {string} baseUrl @param {number} sequence @param {string} webhookSecret @param {"native-ssr" | "snapshot-miss" | "snapshot-hit" | "mixed" | "publication-tick"} mode @param {string} productPath @param {string} [publisherAuth] @returns {PreviewRouteRequest} */
+export function createRouteRequest(route, baseUrl, sequence, webhookSecret, mode, productPath, publisherAuth = "") {
   const url = new URL(baseUrl);
   /** @type {Record<string, string>} */
   const commonHeaders = {
@@ -17,6 +40,11 @@ export function createRouteRequest(route, baseUrl, sequence, webhookSecret, mode
     commonHeaders.pragma = "no-cache";
   }
 
+  if (route === "scheduler") {
+    url.pathname = "/__preview/publication-tick";
+    url.search = "";
+    return { url: url.toString(), init: { method: "POST", headers: { ...commonHeaders, "x-dealsrky-preview-auth": publisherAuth } } };
+  }
   if (route === "webhook") {
     url.pathname = "/api/webhooks/sheet-row-sync";
     url.search = "";

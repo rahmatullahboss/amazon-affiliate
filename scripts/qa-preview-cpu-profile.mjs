@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRouteRequest, summarizeMeasurements } from "../server/utils/preview-cpu-profile.mjs";
+import { createRouteRequest, parseRouteMix, summarizeMeasurements } from "../server/utils/preview-cpu-profile.mjs";
 
 function parseArgs(argv) {
   const result = {};
@@ -33,16 +33,24 @@ async function main() {
   const outputPath = String(args.output || "");
   const mode = String(args.mode || "native-ssr");
   const productPath = String(args["product-path"] || "/deals/P000000001");
+  const productCount = Number(args["product-count"] || 1);
+  const missEvery = Number(args["miss-every"] || 0);
+  if (args["mix"] && route !== "mixed") throw new Error("--mix requires mixed mode");
+  const mix = args["mix"] ? parseRouteMix(String(args["mix"])) : MIXED_ROUTES;
+  if (!Number.isInteger(productCount) || productCount < 1 || productCount > 100 || (productCount > 1 && args["product-path"])) throw new Error("Use 1-100 synthetic catalog paths, without a custom product path");
+  if (!Number.isInteger(missEvery) || missEvery < 0 || missEvery === 1 || (missEvery && route !== "mixed")) throw new Error("MISS frequency is permitted only in mixed mode, every 2 or more product requests");
   const durationMs = Number(args["duration-ms"] || 10_000);
   const workloadOnly = args["workload-only"] === true;
   const latestTarget = args["latest-target"] === true;
+  const stableOrigin = args["stable-origin"] === true || latestTarget;
   const concurrency = Number(args.concurrency || 2);
-  if (!["home", "product", "article", "collection", "webhook", "mixed"].includes(route)) {
-    throw new Error("Use --route home|product|article|collection|webhook|mixed");
+  if (!["home", "product", "article", "collection", "webhook", "scheduler", "mixed"].includes(route)) {
+    throw new Error("Use --route home|product|article|collection|webhook|scheduler|mixed");
   }
-  if (!["native-ssr", "snapshot-miss", "snapshot-hit", "mixed"].includes(mode)) {
-    throw new Error("Use --mode native-ssr|snapshot-miss|snapshot-hit|mixed");
+  if (!["native-ssr", "snapshot-miss", "snapshot-hit", "mixed", "publication-tick"].includes(mode)) {
+    throw new Error("Use --mode native-ssr|snapshot-miss|snapshot-hit|mixed|publication-tick");
   }
+  if ((route === "scheduler") !== (mode === "publication-tick") || (route === "scheduler" && concurrency !== 1)) throw new Error("Scheduler mode requires --route scheduler --mode publication-tick --concurrency 1");
   if ((route === "mixed") !== (mode === "mixed")) {
     throw new Error("Use --route mixed together with --mode mixed; all other routes require an explicit single-route mode");
   }
@@ -78,16 +86,25 @@ async function main() {
       !/^[a-z0-9-]+-dealsrky-bridge\.rahmatullahzisan\.workers\.dev$/.test(target.hostname)) {
     throw new Error("Expected isolated DealsRky Preview URL");
   }
-  if (latestTarget && target.hostname !== "cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev") throw new Error("Latest target requires stable Preview URL");
-  if (!latestTarget && !target.hostname.startsWith(deploymentId.slice(0,8)+"-")) throw new Error("Deployment URL must match deployment ID");
+  // The version-specific host redirects to the canonical stable Preview origin
+  // when publication is enabled. Associate every response with its required
+  // version header while profiling the exact deployment ID, not "latest".
+  if (stableOrigin && target.hostname !== "cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev") throw new Error("Stable target requires the isolated Preview URL");
+  if (!stableOrigin && !target.hostname.startsWith(deploymentId.slice(0,8)+"-")) throw new Error("Deployment URL must match deployment ID");
   let webhookSecret = "";
-  if (route === "webhook" || route === "mixed") {
+  let publisherAuth = "";
+  if (route === "webhook" || route === "mixed" || route === "scheduler") {
     const secretFile = String(args["secrets-file"] || "");
     if (!secretFile) throw new Error("Webhook profiling requires --secrets-file");
     const secrets = JSON.parse(readFileSync(secretFile, "utf8"));
     const secretName = ["SHEET", "WEBHOOK", "SECRET"].join("_");
-    webhookSecret = String(secrets[secretName] || "");
-    if (webhookSecret.length < 32) throw new Error("Preview webhook credential is missing or too short");
+    if (route === "scheduler") {
+      publisherAuth = String(secrets[["PREVIEW", "PUBLISHER", "AUTH"].join("_")] || "");
+      if (publisherAuth.length < 32) throw new Error("Preview publisher credential is missing or too short");
+    } else {
+      webhookSecret = String(secrets[secretName] || "");
+      if (webhookSecret.length < 32) throw new Error("Preview webhook credential is missing or too short");
+    }
   }
 
   const measurements = [];
@@ -97,14 +114,30 @@ async function main() {
   const routeCounts = {};
   const routeMeasurements = {};
   const routeStatusCounts = {};
+  const schedulerCounts = { checked: 0, generated: 0, unchanged: 0, hidden: 0, failed: 0, leaseHeld: 0 };
+  const observedProductPaths = new Set();
+  const observedHitPaths = new Set();
+  const observedMissPaths = new Set();
+  const productCoverage = () => ({ distinct: observedProductPaths.size, hit: observedHitPaths.size, miss: observedMissPaths.size });
   let failures = 0;
   let sequence = 0;
+  let productSequence = 0;
   const sendOne = async () => {
     const current = sequence++;
-    const selectedRoute = route === "mixed" ? MIXED_ROUTES[current % MIXED_ROUTES.length] : route;
+    const selectedRoute = route === "mixed" ? mix[current % mix.length] : route;
+    let requestedProduct = productPath;
+    let expectedMixedHit = null;
+    if (selectedRoute === "product" && (productCount > 1 || missEvery)) {
+      const index = productSequence++;
+      requestedProduct = `/deals/P${String(index % productCount + 1).padStart(9, "0")}`;
+      if (mode === "mixed" && missEvery) {
+        expectedMixedHit = (index + 1) % missEvery !== 0;
+        if (!expectedMixedHit) requestedProduct += "?market=US";
+      }
+    }
     const startedAt = performance.now();
     try {
-      const request = createRouteRequest(selectedRoute, previewUrl, current, webhookSecret, mode, productPath);
+      const request = createRouteRequest(selectedRoute, previewUrl, current, webhookSecret, mode, requestedProduct, publisherAuth);
       const response = await fetch(request.url, { ...request.init, redirect: "error" });
       const body = await response.arrayBuffer();
       const reportedVersion = response.headers.get("x-dealsrky-preview-version");
@@ -112,6 +145,17 @@ async function main() {
       if (selectedRoute === "webhook" && response.status === 200) {
         const payload = JSON.parse(new TextDecoder().decode(body));
         if (payload.status !== "ok" || !Array.isArray(payload.results) || payload.results.length !== 25 || payload.results.some(row => row.status !== "existing")) throw new Error("Webhook response parity failed");
+      }
+      if (selectedRoute === "scheduler" && response.status === 200) {
+        const result = JSON.parse(new TextDecoder().decode(body));
+        if (result.skipped === "lease-held") schedulerCounts.leaseHeld++;
+        else {
+          for (const key of ["checked", "generated", "unchanged", "hidden", "failed"]) {
+            if (!Number.isInteger(result[key]) || result[key] < 0) throw new Error("Unexpected scheduler result");
+            schedulerCounts[key] += result[key];
+          }
+          if (result.failed > 0) failures++;
+        }
       }
       const elapsed = performance.now() - startedAt;
       measurements.push(elapsed);
@@ -123,11 +167,16 @@ async function main() {
       routeStatusCounts[selectedRoute] ??= {};
       routeStatusCounts[selectedRoute][response.status] = (routeStatusCounts[selectedRoute][response.status] || 0) + 1;
       const publication = response.headers.get("x-publication-render");
+      if (selectedRoute === "product" && response.status === 200) {
+        observedProductPaths.add(requestedProduct);
+        (publication?.toUpperCase() === "HIT" ? observedHitPaths : observedMissPaths).add(requestedProduct);
+      }
       if (publication?.toUpperCase() === "HIT") publicationCounts.hit += 1;
       else if (publication) publicationCounts.notHit += 1;
       else publicationCounts.missing += 1;
       if (response.status !== 200) failures += 1;
       if (mode === "snapshot-hit" && publication?.toUpperCase() !== "HIT") failures += 1;
+      if (expectedMixedHit !== null && (publication?.toUpperCase() === "HIT") !== expectedMixedHit) failures += 1;
       if ((mode === "snapshot-miss" || mode === "native-ssr") && publication?.toUpperCase() === "HIT") failures += 1;
     } catch {
       failures += 1;
@@ -145,7 +194,7 @@ async function main() {
     }
   } else {
     await sendOne();
-    await sendOne();
+    if (route !== "scheduler") await sendOne();
   }
   if (failures > 0) {
     throw new Error(`Workload preflight failed with ${failures} request/provenance failures; refusing to profile an unqualified workload`);
@@ -159,10 +208,14 @@ async function main() {
     measurements.length = 0; responseBytes.length = 0;
     for (const map of [statusCounts,routeCounts,routeMeasurements,routeStatusCounts]) for(const key of Object.keys(map)) delete map[key];
     publicationCounts.hit=0;publicationCounts.notHit=0;publicationCounts.missing=0;
+    for (const key of Object.keys(schedulerCounts)) schedulerCounts[key] = 0;
+    sequence = 0; productSequence = 0;
+    observedProductPaths.clear(); observedHitPaths.clear(); observedMissPaths.clear();
     const deadline = performance.now() + durationMs;
     await Promise.all(Array.from({length:concurrency},async()=>{while(performance.now()<deadline)await sendOne();}));
     const to = new Date().toISOString();
-    const result = {route,mode,previewId,deploymentId,previewUrl,from,to,routeMix:routeCounts,routeWallMs:Object.fromEntries(Object.entries(routeMeasurements).map(([name,values])=>[name,summarizeMeasurements(values)])),statusCounts,publicationCounts,failures,wallMs:summarizeMeasurements(measurements),qualification:"HTTP workload only; CPU must be read from exact-version Cloudflare telemetry"};
+    if (route === "product" && mode === "snapshot-hit" && productCoverage().hit !== productCount) failures++;
+    const result = {route,mode,previewId,deploymentId,previewUrl,from,to,routeMix:routeCounts,routeWallMs:Object.fromEntries(Object.entries(routeMeasurements).map(([name,values])=>[name,summarizeMeasurements(values)])),statusCounts,publicationCounts,schedulerCounts,productCount,productCoverage:productCoverage(),missEvery,requestedMix:route === "mixed" ? mix : undefined,failures,wallMs:summarizeMeasurements(measurements),qualification:"HTTP workload only; CPU must be read from exact-version Cloudflare telemetry"};
     const output=resolve(outputPath);
     mkdirSync(dirname(output),{recursive:true});
     writeFileSync(output,JSON.stringify(result,null,2)+"\n",{mode:0o600,flag:"wx"});
@@ -192,6 +245,7 @@ async function main() {
   profiler.stdout.on("data", chunk => chunks.push(chunk));
   profiler.stderr.on("data", chunk => { stderr += chunk.toString(); });
   const startedAt = Date.now();
+  const from = new Date(startedAt).toISOString();
   let active = true;
   const runners = Array.from({ length: concurrency }, async () => {
     while (active) await sendOne();
@@ -225,6 +279,12 @@ async function main() {
     routeWallMs: Object.fromEntries(Object.entries(routeMeasurements).map(([name, values]) => [name, summarizeMeasurements(values)])),
     routeStatusCounts,
     profileType: "cpu",
+    from,
+    to: new Date().toISOString(),
+    schedulerCounts,
+    productCount,
+    productCoverage: productCoverage(),
+    missEvery,
     profileDurationMs: Date.now() - startedAt,
     profileBytes: profile.byteLength,
     profileSha256: createHash("sha256").update(profile).digest("hex"),

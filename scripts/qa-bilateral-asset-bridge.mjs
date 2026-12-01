@@ -84,7 +84,7 @@ async function main(){
   // Use only the two known isolated build worktrees, not caller-provided
   // arbitrary file paths. Source identities are explicit release parameters.
   const candidate=realpathSync(process.cwd());
-  assert(basename(candidate)==="dealsrky-cpu-release-e7373ff","Wrong candidate worktree");
+  assert(["dealsrky-cpu-release-e7373ff","dealsrky-pr29-acceptance-20261201"].includes(basename(candidate)),"Wrong candidate worktree");
   const old=realpathSync(resolve(candidate,"../master-ssr-cold-deploy-20261128"));
   const rollback=realpathSync(resolve(candidate,"../master-cpu-deploy-20261128"));
   const rollbackSha=gitValue(rollback,"HEAD"),rollbackTree=gitValue(rollback,"HEAD^{tree}");
