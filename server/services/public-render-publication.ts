@@ -1,38 +1,12 @@
-import { createPublicRenderKey, isPublicProductRenderEligible } from "./public-product-render-cache";
-import { advancePublicationReceipt, listDuePublicationPaths, readPublicationState, readScopedRenderRevision, scanPublicationChanges } from "./public-render-scope-revision";
+import { createPublicRenderKey } from "./public-product-render-cache";
+import { advancePublicationReceipt, listDuePublicationPaths, readScopedRenderRevision, scanPublicationChanges } from "./public-render-scope-revision";
 import { syncPublicationCatalogBatch, withPublicationLease } from "./public-render-catalog";
-import { createRenderSnapshotStore, readVerifiedDurableSnapshot } from "./public-render-snapshot-store";
+import { createRenderSnapshotStore } from "./public-render-snapshot-store";
+import { validPublicationVersion as validVersion, type PublicationInput } from "./public-render-reader";
 
-type PublicationInput = {
-  db: D1Database;
-  bucket: R2Bucket;
-  version: string;
-  origin: string;
-};
-const validVersion = (version: string) => /^[a-zA-Z0-9_-]{1,100}$/.test(version);
+export { readPublishedProduct } from "./public-render-reader";
 const validPath = (path: string) => /^\/deals\/[A-Z0-9]{10}(?:\?market=(?:US|CA|UK|DE|IT|FR|ES))?$/.test(path);
 const requestFor = (origin: string, path: string) => new Request(new URL(path, origin), { headers: { accept: "text/html" } });
-
-// Visitor path: read-only. Never create a snapshot or schedule regeneration.
-// The current primary-D1 revision also verifies eligibility and enrollment.
-export async function readPublishedProduct(input: PublicationInput & { request: Request; url?:URL }): Promise<Response | undefined> {
-  const url=input.url??new URL(input.request.url);
-  if (!validVersion(input.version) || !isPublicProductRenderEligible(input.request,url) ||
-      url.origin !== input.origin) return undefined;
-  try {
-    const saved=await readVerifiedDurableSnapshot(input.bucket,url,input.version,async()=>{
-        const state=await readPublicationState(input.db,input.request,url);
-        if(!state||!state.checkedVersion)return null;
-        if(state.checkedVersion===input.version&&state.checkedRevision!==state.revision)return null;
-        return state.revision;
-      });
-    if(!saved)return undefined;
-    saved.headers.set("X-Publication-Render","HIT");
-    return saved;
-  } catch {
-    return undefined;
-  }
-}
 
 const RECONCILE_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 5 * 60 * 1000;

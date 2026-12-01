@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRouteRequest, summarizeMeasurements } from "../server/utils/preview-cpu-profile.mjs";
 
 function parseArgs(argv) {
@@ -63,6 +63,7 @@ async function main() {
   if (!previewId || !deploymentId || !previewUrl || !outputPath) {
     throw new Error("Missing --preview-id, --deployment-id, --preview-url, or --output");
   }
+  if (existsSync(resolve(outputPath)) || existsSync(resolve(outputPath + ".receipt.json"))) throw new Error("Refusing to overwrite an existing profiling artifact");
   if (!Number.isInteger(durationMs) || durationMs < 2_000 || durationMs > 30_000) {
     throw new Error("--duration-ms must be between 2000 and 30000");
   }
@@ -107,7 +108,7 @@ async function main() {
       const response = await fetch(request.url, { ...request.init, redirect: "error" });
       const body = await response.arrayBuffer();
       const reportedVersion = response.headers.get("x-dealsrky-preview-version");
-      if (reportedVersion && reportedVersion !== deploymentId) throw new Error("Preview deployment identity mismatch");
+      if (reportedVersion !== deploymentId) throw new Error("Missing or mismatched Preview deployment identity");
       if (selectedRoute === "webhook" && response.status === 200) {
         const payload = JSON.parse(new TextDecoder().decode(body));
         if (payload.status !== "ok" || !Array.isArray(payload.results) || payload.results.length !== 25 || payload.results.some(row => row.status !== "existing")) throw new Error("Webhook response parity failed");
@@ -139,7 +140,7 @@ async function main() {
     const warmRequest = createRouteRequest("product", previewUrl, -1, webhookSecret, mode, productPath);
     const warm = await fetch(warmRequest.url, { ...warmRequest.init, redirect: "error" });
     await warm.arrayBuffer();
-    if (warm.status !== 200 || warm.headers.get("x-publication-render")?.toUpperCase() !== "HIT") {
+    if (warm.status !== 200 || warm.headers.get("x-dealsrky-preview-version") !== deploymentId || warm.headers.get("x-publication-render")?.toUpperCase() !== "HIT") {
       throw new Error(`Snapshot HIT preflight failed: HTTP ${warm.status}, X-Publication-Render=${warm.headers.get("x-publication-render") || "(missing)"}`);
     }
   } else {
@@ -164,7 +165,7 @@ async function main() {
     const result = {route,mode,previewId,deploymentId,previewUrl,from,to,routeMix:routeCounts,routeWallMs:Object.fromEntries(Object.entries(routeMeasurements).map(([name,values])=>[name,summarizeMeasurements(values)])),statusCounts,publicationCounts,failures,wallMs:summarizeMeasurements(measurements),qualification:"HTTP workload only; CPU must be read from exact-version Cloudflare telemetry"};
     const output=resolve(outputPath);
     mkdirSync(dirname(output),{recursive:true});
-    writeFileSync(output,JSON.stringify(result,null,2)+"\n",{mode:0o600});
+    writeFileSync(output,JSON.stringify(result,null,2)+"\n",{mode:0o600,flag:"wx"});
     console.log(JSON.stringify(result));
     if(failures>0)process.exitCode=1;
     return;
@@ -177,7 +178,7 @@ async function main() {
   const output = resolve(outputPath);
   mkdirSync(dirname(output), { recursive: true });
   const cliArgs = [
-    "--yes", "cf@latest", "workers", "previews", "deployments", "profile",
+    "--offline", "cf@1.0.0-rc.7", "workers", "previews", "deployments", "profile",
     latestTarget ? "latest" : deploymentId,
     "--worker", "dealsrky-bridge",
     "--preview-id", latestTarget ? "cpu-20261130" : previewId,
@@ -202,7 +203,18 @@ async function main() {
   active = false;
   await Promise.all(runners);
   const profile = Buffer.concat(chunks);
-  writeFileSync(output, profile, { mode: 0o600 });
+  writeFileSync(output, profile, { mode: 0o600, flag: "wx" });
+  // A nonempty response alone is not a valid profile: decode it and require CPU samples.
+  let profileSummary = null;
+  if (exit.code === 0 && profile.byteLength > 0) {
+    const decoder = spawnSync(process.execPath, [fileURLToPath(new URL("./qa-summarize-pprof.mjs", import.meta.url)), output], { encoding: "utf8", maxBuffer: 2 * 1024 * 1024 });
+    if (decoder.status === 0) {
+      try {
+        const decoded = JSON.parse(decoder.stdout);
+        if (decoded.sampleRecords > 0 && decoded.totalSampleValue > 0) profileSummary = { sampleRecords: decoded.sampleRecords, totalSampleValue: decoded.totalSampleValue, unit: decoded.unit };
+      } catch { /* fail closed on malformed decoder output */ }
+    }
+  }
   const report = {
     route,
     previewId,
@@ -224,12 +236,15 @@ async function main() {
     statusCounts,
     publicationCounts,
     failures,
+    profileValid: profileSummary !== null,
+    profileSummary,
     profilerExitCode: exit.code,
     profilerSignal: exit.signal,
     profilerStderrTail: stderr.slice(-1600),
   };
+  writeFileSync(output + ".receipt.json", JSON.stringify(report, null, 2) + "\n", { mode: 0o600, flag: "wx" });
   process.stdout.write(JSON.stringify(report, null, 2) + "\n");
-  if (exit.code !== 0 || profile.byteLength === 0 || failures > 0) process.exitCode = 1;
+  if (exit.code !== 0 || !profileSummary || failures > 0) process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

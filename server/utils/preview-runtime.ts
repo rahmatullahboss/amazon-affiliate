@@ -1,6 +1,7 @@
 export type PreviewRuntimeEnvironment = {
   ENVIRONMENT?: string;
   PREVIEW_PUBLISHER_AUTH?: string;
+  PUBLICATION_VERSION?: { id: string };
 };
 
 export function isAuthorizedPreviewPublicationTick(
@@ -32,6 +33,14 @@ export function publicationOriginSetting(environment: string | undefined, config
   } catch {
     return null;
   }
+}
+
+// Attach provenance only on the isolated Preview, never Production.
+export function applyPreviewVersion(headers: Headers, env: PreviewRuntimeEnvironment): Headers {
+  if (env.ENVIRONMENT === "preview" && env.PUBLICATION_VERSION?.id) {
+    headers.set("X-DealsRky-Preview-Version", env.PUBLICATION_VERSION.id);
+  }
+  return headers;
 }
 
 export function previewRobotsTxt(environment?: string): string | null {

@@ -12,7 +12,7 @@ type PublicationBindings = {
 type Env = Cloudflare.Env & Bindings & PublicationBindings;
 import { shouldRedirectParsedPublicAppUrl } from "../server/utils/url";
 import { isPublicReadApiRequest, isSheetRowWebhookRequest } from "../server/utils/public-read-route";
-import { applyPreviewNoIndex, isAuthorizedPreviewPublicationTick, previewRobotsTxt, publicationOriginSetting } from "../server/utils/preview-runtime";
+import { applyPreviewNoIndex, applyPreviewVersion, isAuthorizedPreviewPublicationTick, previewRobotsTxt, publicationOriginSetting } from "../server/utils/preview-runtime";
 
 declare module "react-router" {
   export interface AppLoadContext {
@@ -189,9 +189,7 @@ function applyDocumentPolicy(headers:Headers, env:Env){
   headers.set("Referrer-Policy","strict-origin-when-cross-origin");
   headers.set("Permissions-Policy","camera=(), microphone=(), geolocation=(), payment=(), usb=()");
   applyPreviewNoIndex(headers, env.ENVIRONMENT);
-  if (String(env.ENVIRONMENT)==="preview" && env.PUBLICATION_VERSION?.id) {
-    headers.set("X-DealsRky-Preview-Version",env.PUBLICATION_VERSION.id);
-  }
+  applyPreviewVersion(headers, env);
 }
 
 async function runPublicationTickForEnvironment(env:Env, ctx:ExecutionContext){
@@ -217,16 +215,11 @@ export default {
         });
       }
       const result = await runPublicationTickForEnvironment(env, ctx);
+      const headers = applyPreviewVersion(new Headers({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" }), env);
       if (result === null) {
-        return new Response(JSON.stringify({ error: "Preview publication is not enabled" }), {
-          status: 503,
-          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" },
-        });
+        return new Response(JSON.stringify({ error: "Preview publication is not enabled" }), { status: 503, headers });
       }
-      return new Response(JSON.stringify(result ?? { skipped: "lease-held" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" },
-      });
+      return new Response(JSON.stringify(result ?? { skipped: "lease-held" }), { status: 200, headers });
     }
     const acceptsHtml = (request.headers.get("accept") || "").includes("text/html");
     const canonicalUrl = String(env.ENVIRONMENT)==="preview"
@@ -315,7 +308,10 @@ export default {
     // Measured live webhook cohort does not require admin/auth/blog routers.
     if(isSheetRowWebhookRequest(request.method,url.pathname)){
       const {webhookApi}=await import("../server/webhook-api");
-      return webhookApi.fetch(request,env,ctx);
+      if (String(env.ENVIRONMENT) !== "preview") return webhookApi.fetch(request,env,ctx);
+      const response = await webhookApi.fetch(request,env,ctx);
+      applyPreviewVersion(response.headers, env);
+      return response;
     }
     // Load Hono only for API and tracked redirects, not document/robots requests.
     if (url.pathname.startsWith("/go/") || url.pathname.startsWith("/api/")) {
@@ -326,7 +322,7 @@ export default {
     // Publication mode is opt-in; request handling never generates or writes HTML.
     const publication = request.method==="GET" && /^\/deals\/[A-Z0-9]{10}$/.test(url.pathname) ? publicationConfig(env) : null;
     if (publication) {
-      const { readPublishedProduct } = await import("../server/services/public-render-publication");
+      const { readPublishedProduct } = await import("../server/services/public-render-reader");
       const published = await readPublishedProduct({ ...publication, request, url });
       if(published){
         // The snapshot store constructed this response with mutable headers.

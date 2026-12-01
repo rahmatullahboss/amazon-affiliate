@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyPreviewNoIndex,
+  applyPreviewVersion,
   isAuthorizedPreviewPublicationTick,
   previewRobotsTxt,
   publicationOriginSetting,
@@ -32,6 +33,13 @@ describe("isolated Worker Preview runtime guards", () => {
     expect(isAuthorizedPreviewPublicationTick({ ENVIRONMENT: "preview", PREVIEW_PUBLISHER_AUTH: "short" }, request)).toBe(false);
     expect(isAuthorizedPreviewPublicationTick({ ENVIRONMENT: "preview", PREVIEW_PUBLISHER_AUTH: token }, new Request(request.url, { method: "GET", headers: request.headers }))).toBe(false);
     expect(isAuthorizedPreviewPublicationTick({ ENVIRONMENT: "preview", PREVIEW_PUBLISHER_AUTH: token }, new Request(request.url, { method: "POST", headers: { "x-dealsrky-preview-auth": "wrong-token" } }))).toBe(false);
+  });
+
+  it("attaches exact deployment provenance only to Preview responses", () => {
+    const version = { id: "preview-version-qa" };
+    expect(applyPreviewVersion(new Headers(), { ENVIRONMENT: "preview", PUBLICATION_VERSION: version }).get("X-DealsRky-Preview-Version")).toBe(version.id);
+    expect(applyPreviewVersion(new Headers(), { ENVIRONMENT: "preview" }).has("X-DealsRky-Preview-Version")).toBe(false);
+    expect(applyPreviewVersion(new Headers(), { ENVIRONMENT: "production", PUBLICATION_VERSION: version }).has("X-DealsRky-Preview-Version")).toBe(false);
   });
 
   it("blocks all crawler paths and omits the production sitemap on Preview only", () => {
