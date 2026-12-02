@@ -370,4 +370,8 @@ export const createBlogPostSchema = z.object({
 
 export const updateBlogPostSchema = createBlogPostSchema.partial().extend({
   title: z.string().min(1).max(180).optional(),
+  // Zod 4 applies defaults even inside optional fields. Creation defaults
+  // must not change publication state or featured status on a partial edit.
+  status: z.enum(BLOG_STATUSES).optional(),
+  is_featured: z.boolean().optional(),
 });

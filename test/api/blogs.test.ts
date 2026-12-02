@@ -39,7 +39,7 @@ describe("Blogs API", () => {
           cta_disclosure:
             "Affiliate link. As an Amazon Associate, DealsRky earns from qualifying purchases.",
           status: "published",
-          is_featured: false,
+          is_featured: true,
         }),
       }),
       env as never,
@@ -92,6 +92,15 @@ describe("Blogs API", () => {
     expect(updatePayload.post.cta_label).toBe("Check on Amazon");
     expect(updatePayload.post.cta_url).toBe("https://www.amazon.co.uk/dp/B0TEST1234?tag=testuk-21");
     expect(updatePayload.post.cta_disclosure).toBe("Affiliate link for Amazon UK.");
+    // Partial CTA edits must not implicitly unpublish or unfeature a post.
+    const persisted = await env.DB.prepare(
+      "SELECT status, is_featured, published_at FROM blog_posts WHERE id = ?"
+    ).bind(createPayload.post.id).first<{
+      status: string; is_featured: number; published_at: string | null;
+    }>();
+    expect(persisted?.status).toBe("published");
+    expect(persisted?.is_featured).toBe(1);
+    expect(persisted?.published_at).toBeTruthy();
   });
 
   it("creates a scheduled post with a future publish time", async () => {
