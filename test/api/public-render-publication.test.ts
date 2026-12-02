@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { publicationTestEnv as env, installPublicationTestSchema } from "../support/publication-schema";
 beforeAll(installPublicationTestSchema);
 import { publishProductBatch, readPublishedProduct } from "../../server/services/public-render-publication";
-import { listDuePublicationPaths, readScopedRenderRevision } from "../../server/services/public-render-scope-revision";
+import { listDuePublicationPaths, readScopedRenderRevision, scanPublicationChanges } from "../../server/services/public-render-scope-revision";
 
 const origin = "https://dealsrky.com";
 const path = (n: number) => "/deals/P" + String(n).padStart(9, "0");
@@ -24,6 +24,25 @@ const html = (body: string) => new Response(body, {headers: {"content-type":"tex
 const common = () => ({ db: env.DB, bucket: env.PUBLICATION_SNAPSHOTS, origin, version: "qa-publication-v1" });
 
 describe("publication-first static product documents (native D1/R2)", () => {
+  it("serves published HTML when Accept is absent or wildcard but bypasses explicit non-HTML negotiation", async () => {
+    await fixture(1);
+    const input=common();
+    const render=async()=>html("Document");
+    expect((await publishProductBatch({...input,render})).generated).toBe(1);
+
+    const absent=await readPublishedProduct({...input,request:new Request(origin+path(1))});
+    expect(absent?.headers.get("X-Publication-Render")).toBe("HIT");
+    expect(await absent?.text()).toBe("Document");
+
+    const wildcard=await readPublishedProduct({...input,request:new Request(origin+path(1),{headers:{accept:"*/*"}})});
+    expect(wildcard?.headers.get("X-Publication-Render")).toBe("HIT");
+
+    const mixedCase=await readPublishedProduct({...input,request:new Request(origin+path(1),{headers:{accept:"TEXT/HTML; q = 0.5"}})});
+    expect(mixedCase?.headers.get("X-Publication-Render")).toBe("HIT");
+
+    expect(await readPublishedProduct({...input,request:new Request(origin+path(1),{headers:{accept:"application/json"}})})).toBeUndefined();
+  });
+
   it("pre-renders 100 distinct pages before visitors, never writes during a request, and skips unchanged pages", async () => {
     await fixture(100);
     const input = common();
@@ -55,7 +74,9 @@ describe("publication-first static product documents (native D1/R2)", () => {
     expect(await readPublishedProduct({...input,version:"qa-publication-v2",request:req(1)})).toBeUndefined();
     expect(await readPublishedProduct({...input,request:new Request("https://example.invalid"+path(1),{headers:{accept:"text/html"}})})).toBeUndefined();
     expect((await input.bucket.list()).objects).toHaveLength(100);
-    await expect(input.db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path(101)).run()).rejects.toThrow("Publication prototype enrollment limit");
+    await input.db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path(101)).run();
+    expect((await input.db.prepare("SELECT COUNT(*) AS n FROM public_render_publication").first<{n:number}>())?.n).toBe(101);
+    await input.db.prepare("DELETE FROM public_render_publication WHERE path=?").bind(path(101)).run();
     const result=await publishProductBatch({...input,render});
     expect(result).toEqual({checked:0,generated:0,unchanged:0,hidden:0,failed:0});
     expect(renders).toHaveLength(100);
@@ -83,6 +104,7 @@ describe("publication-first static product documents (native D1/R2)", () => {
     const before=await readScopedRenderRevision(db,req(1));
     await db.prepare("UPDATE products SET title='Changed title' WHERE id=99102").run();
     expect(await readScopedRenderRevision(db,req(1))).not.toBe(before);
+    await scanPublicationChanges(db,input.version,Date.now());
     const due = await listDuePublicationPaths(db,input.version,Date.now(),8);
     expect(due.map(x=>x.path).sort()).toEqual([path(1),path(2)]);
     expect(await readPublishedProduct({...input,request:req(1)})).toBeUndefined();
@@ -201,5 +223,22 @@ describe("publication-first static product documents (native D1/R2)", () => {
     expect((await listDuePublicationPaths(input.db,input.version,Date.now(),8)).map(x=>x.path)).toEqual([path(1)]);
     expect(await readPublishedProduct({...input,request:req(1)})).toBeUndefined();
     expect((await input.bucket.list()).objects).toHaveLength(0);
+  });
+
+  it("keeps an existing snapshot valid when later market URLs enroll the same ASIN",async()=>{
+    const db=env.DB,bucket=env.PUBLICATION_SNAPSHOTS;
+    await db.prepare("DELETE FROM public_render_publication WHERE path LIKE '/deals/P%'").run();
+    await db.prepare("DELETE FROM products WHERE id BETWEEN 99101 AND 99200").run();
+    for(const object of (await bucket.list()).objects)await bucket.delete(object.key);
+    await db.prepare("INSERT INTO products(id,asin,title,image_url,marketplace,category,status,is_active,is_adult,created_at) VALUES (99101,'P000000001','US variant','/favicon.svg','US','Shared category','active',1,0,'2026-01-01'),(99102,'P000000001','CA variant','/favicon.svg','CA','Shared category','active',1,0,'2026-02-01')").run();
+    await db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path(1)).run();
+    const input=common(),render=async()=>html("Stable snapshot");
+    expect((await publishProductBatch({...input,render})).generated).toBe(1);
+    expect((await readPublishedProduct({...input,request:req(1)}))?.headers.get("X-Publication-Render")).toBe("HIT");
+    await db.prepare("INSERT INTO public_render_publication(path) VALUES(?),(?)").bind(path(1)+"?market=US",path(1)+"?market=CA").run();
+    expect((await readPublishedProduct({...input,request:req(1)}))?.headers.get("X-Publication-Render")).toBe("HIT");
+    await db.prepare("DELETE FROM public_render_publication WHERE path LIKE '/deals/P000000001%'").run();
+    await db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path(1)).run();
+    expect(await readPublishedProduct({...input,request:req(1)})).toBeUndefined();
   });
 });

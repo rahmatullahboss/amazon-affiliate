@@ -2,6 +2,7 @@ import type { Route } from "./+types/home";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { ShareButtons } from "../components/ShareButtons";
+import { isPublicAmazonAffiliateHref } from "../utils/affiliate-copy";
 import { ProductCard } from "../components/home/ProductCard";
 import { AdBanner } from "../components/AdBanner";
 import { BlogCard } from "../components/blog/BlogCard";
@@ -19,8 +20,8 @@ import {
   type PublicMarketplace,
 } from "../utils/marketplace";
 import { PUBLIC_BLOG_CARD_COLUMNS, toPublicBlogCard, type PublicBlogCardRow } from "../../server/services/public-blog-card";
-import { createAmazonAffiliateHref, getPublicProductAffiliateHrefs } from "../../server/services/public-product-affiliate";
-import { getHomepageFeedRows } from "../../server/services/homepage-feed";
+import { createAmazonAffiliateHref } from "../../server/services/public-product-affiliate";
+import { prepareHomepageMappingRows, getHomepageFallbackRows, type HomepageFeedRow } from "../../server/services/homepage-feed";
 import { prepareAllProductRows, getLatestCollectionResult, prepareCollectionRows, LATEST_UNAVAILABLE_MESSAGE, type CollectionProductRow } from "../../server/services/collection-feed";
 import {
   buildComparisonGroups,
@@ -38,9 +39,6 @@ interface ProductRow {
   image_url: string;
   category: string | null;
   marketplace: string | null;
-  created_at: string;
-  agent_slug: string | null;
-  source_type: "mapping" | "fallback";
   public_href: string;
   direct_amazon_url: string | null;
 }
@@ -121,17 +119,20 @@ export async function loader({ request, context }: Route.LoaderArgs) {
        WHERE id = 1
        LIMIT 1`
     ),
-    prepareAllProductRows(env.DB, selectedMarketplace, 6),
-    prepareCollectionRows(env.DB, selectedMarketplace, "top-10", 6),
+    prepareAllProductRows(env.DB, selectedMarketplace, 6, true),
+    prepareCollectionRows(env.DB, selectedMarketplace, "top-10", 6, true),
+    prepareHomepageMappingRows(env.DB, selectedMarketplace, 30, true),
   ]);
-  const [productsResult, metadataResults, { rows: latestRows, available: latestAvailable }] = await Promise.all([
-    getHomepageFeedRows(env.DB, selectedMarketplace, 30),
+  const [metadataResults, { rows: latestRows, available: latestAvailable }] = await Promise.all([
     metadata,
-    getLatestCollectionResult(env.DB, selectedMarketplace, 6),
+    getLatestCollectionResult(env.DB, selectedMarketplace, 6, true),
   ]);
+  const mappedProducts = (metadataResults[5] as D1Result<HomepageFeedRow>).results ?? [];
+  const productsResult = mappedProducts.length > 0
+    ? mappedProducts
+    : await getHomepageFallbackRows(env.DB, selectedMarketplace, 30, true);
   const allRows = (metadataResults[3] as D1Result<CollectionProductRow>).results ?? [];
   const topRows = (metadataResults[4] as D1Result<CollectionProductRow>).results ?? [];
-  const trendingRows = topRows;
   const postsResult = metadataResults[0] as D1Result<PublicBlogCardRow>;
   const comparisonResult = metadataResults[1] as D1Result<PublicBlogCardRow>;
   const siteBranding = (metadataResults[2]?.results?.[0] ?? null) as HomeLoaderData["siteBranding"];
@@ -144,34 +145,38 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   // Preserve the existing first-30 comparison selection. The other feed rows
   // are not rendered anywhere; avoid resolving or serializing those products.
   const comparisonGroups = buildComparisonGroups(productsResult.slice(0, 30));
-  const comparisonProducts = comparisonGroups.flatMap(group => group.products);
   const visibleTopRows = topRows.slice(0, 6);
-  const productAffiliateHrefs = await getPublicProductAffiliateHrefs(
-    env.DB, [...comparisonProducts, ...allRows, ...trendingRows, ...visibleTopRows, ...latestRows]
-  );
+  // Feed mapping preference and its validated fallback are selected in
+  // the source read, not a second round of queries over the visible cards.
 
   function toPublicCollectionRows(rows: CollectionProductRow[]): ProductRow[] {
     return rows.map((row) => ({
-      ...row, agent_slug: null, source_type: "fallback" as const, created_at: "",
+      id: row.id, asin: row.asin, title: row.title, image_url: row.image_url,
+      category: row.category, marketplace: row.marketplace,
       public_href: `/deals/${row.asin}`,
-      direct_amazon_url: productAffiliateHrefs.get(row.id) ?? null,
+      direct_amazon_url: createAmazonAffiliateHref(row.asin, row.marketplace, row.tracking_tag),
     }));
   }
 
+  // Both sections intentionally use the same six ranked rows. Share their
+  // immutable loader objects so React Router can serialize references once.
+  const rankedProducts = toPublicCollectionRows(visibleTopRows);
   return {
     allProducts: toPublicCollectionRows(allRows),
-    trendingProducts: toPublicCollectionRows(trendingRows),
-    topProducts: toPublicCollectionRows(visibleTopRows),
+    trendingProducts: rankedProducts,
+    topProducts: rankedProducts,
     latestProducts: toPublicCollectionRows(latestRows),
     latestAvailable,
     comparisonGroups: comparisonGroups.map(group => ({
       category: group.category,
       products: group.products.map(product => ({
-        ...product,
+        id: product.id, asin: product.asin, title: product.title, image_url: product.image_url,
+        category: product.category, marketplace: product.marketplace,
         public_href: product.agent_slug
           ? buildHomepageProductPath(product.agent_slug, product.marketplace, product.asin)
           : `/deals/${product.asin}`,
-        direct_amazon_url: createAmazonAffiliateHref(product.asin, product.marketplace, product.tracking_tag) ?? productAffiliateHrefs.get(product.id) ?? null,
+        direct_amazon_url: createAmazonAffiliateHref(product.asin, product.marketplace, product.tracking_tag)
+          ?? createAmazonAffiliateHref(product.asin, product.marketplace, product.resolved_tracking_tag),
       })),
     })),
     posts,
@@ -324,7 +329,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                       {row.products.map((product) => (
                         <div
                           key={`${row.key}-${product.id}`}
-                          className="min-w-0 shrink-0 basis-[calc((100%-1.5rem)/4)] snap-start sm:basis-[calc((100%-2.25rem)/4)] xl:basis-[calc((100%-3.75rem)/6)]"
+                          className="hp-row-card"
                         >
                           <ProductCard
                             item={product}
@@ -391,9 +396,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                         {group.products.map((product, index) => (
                           <div
                             key={`${group.category}-${product.asin}`}
-                            className="grid gap-4 px-5 py-4 md:grid-cols-[88px_minmax(0,1fr)_auto]"
+                            className="hp-comparison-row"
                           >
-                            <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-[#f5f8f8] p-3">
+                            <div className="hp-comparison-image">
                               <img
                                 src={product.image_url}
                                 alt={product.title || product.asin}
@@ -402,23 +407,20 @@ export default function Home({ loaderData }: Route.ComponentProps) {
                               />
                             </div>
                             <div>
-                              <p className="text-xs font-bold uppercase tracking-[0.22em] text-gray-400">
+                              <p className="hp-comparison-label">
                                 Product Image
                               </p>
-                              <h4 className="mt-2 text-base font-semibold text-gray-900">
+                              <h4 className="hp-comparison-title">
                                 {product.title}
                               </h4>
-                              <p className="mt-2 text-sm leading-6 text-gray-600">
+                              <p className="hp-comparison-copy">
                                 {getHomepageKeywordLabel(product.category, product.title || product.asin, index)}
                               </p>
                             </div>
                             <div className="flex items-center">
-                              <Link
-                                to={product.direct_amazon_url || product.public_href}
-                                className="inline-flex items-center justify-center rounded-full bg-primary px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary-hover"
-                              >
-                                View on Amazon
-                              </Link>
+                              {product.direct_amazon_url && isPublicAmazonAffiliateHref(product.direct_amazon_url)
+                                ? <a href={product.direct_amazon_url} className="hp-comparison-cta hover:bg-primary-hover">View on Amazon</a>
+                                : <Link to={product.direct_amazon_url || product.public_href} className="hp-comparison-cta hover:bg-primary-hover">View on Amazon</Link>}
                             </div>
                           </div>
                         ))}

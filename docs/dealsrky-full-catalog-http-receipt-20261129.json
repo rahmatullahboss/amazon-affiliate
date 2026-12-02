@@ -1,0 +1,21 @@
+{
+  "localOnly": true,
+  "pass": true,
+  "size": 4715,
+  "marketVariants": 58,
+  "expected": 9488,
+  "enrolled": 9488,
+  "generated": 9488,
+  "checked": 9488,
+  "batches": 198,
+  "hits": 9488,
+  "misses": 0,
+  "parity": 102,
+  "errors": 0,
+  "meanBytes": 44013.16368043845,
+  "generationMs": 405693,
+  "verificationMs": 125830,
+  "batchWallP50": 2047,
+  "batchWallP95": 2323,
+  "idleChecked": 0
+}

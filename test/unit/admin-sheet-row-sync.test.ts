@@ -31,6 +31,86 @@ describe("admin sheet row sync", () => {
     vi.restoreAllMocks();
   });
 
+  it("proves 100 unchanged rows in one set-oriented read-only D1 batch", async () => {
+    const inserts = Array.from({ length: 100 }, (_, index) => {
+      const suffix = String(index + 1).padStart(3, "0");
+      const productId = 7001 + index;
+      const asin = "B0BATCH" + suffix;
+      return [
+        env.DB.prepare(
+          "INSERT INTO products(id,asin,title,image_url,marketplace,status,is_active,is_adult) VALUES(?,?,?,'https://img.test/batch.jpg','US','active',1,0)"
+        ).bind(productId, asin, "Batch Product " + suffix),
+        env.DB.prepare(
+          "INSERT INTO agent_products(agent_id,product_id,tracking_id,custom_title,is_active) VALUES(501,?,?,NULL,1)"
+        ).bind(productId, 5001),
+      ];
+    }).flat();
+    for(let offset=0;offset<inserts.length;offset+=50) await env.DB.batch(inserts.slice(offset,offset+50));
+
+    // A competing active non-primary owner must win only when the last
+    // confirmed tag or fallback slug identifies that owner.
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO agents(id,slug,name,is_active) VALUES(502,'alternate-sheet','Alternate',1)"),
+      env.DB.prepare("INSERT INTO tracking_ids(id,agent_id,tag,marketplace,is_active,is_site_primary) VALUES(5004,502,'alternate-us-20','US',1,0)"),
+      env.DB.prepare("INSERT INTO agent_products(agent_id,product_id,tracking_id,custom_title,is_active) VALUES(502,7001,5004,NULL,1),(502,7002,5004,NULL,1),(502,7004,5004,NULL,1)")
+    ]);
+    const preparedSql: string[] = [];
+    const batch = vi.fn((statements: D1PreparedStatement[]) => env.DB.batch(statements));
+    const db = {
+      prepare(sql: string) {
+        preparedSql.push(sql);
+        return env.DB.prepare(sql);
+      },
+      batch,
+    } as unknown as D1Database;
+    const kvDelete = vi.fn(async (_key: string) => undefined);
+    const rows = Array.from({ length: 100 }, (_, index) => ({
+      rowNumber: index + 2,
+      asin: "B0BATCH" + String(index + 1).padStart(3, "0"),
+      marketplace: "US",
+      trackingTag: index%4===0 ? "admin-us-20" : null,
+      previousResolvedTrackingTag: index%4===0 ? "admin-us-20" : index%4===1 ? "missing-us-20" : null,
+      previousAgentSlug: index%4===3 ? null : "adminsheet",
+      customTitle: null,
+    }));
+
+    rows[0].trackingTag = "alternate-us-20";
+    rows[0].previousResolvedTrackingTag = "alternate-us-20";
+    rows[1].previousAgentSlug = "alternate-sheet";
+    const result = await syncAdminSheetRows({
+      db,
+      kv: { delete: kvDelete } as unknown as KVNamespace,
+      publicAppUrl: "https://dealsrky.com",
+      rows,
+    });
+
+    expect(result.results).toHaveLength(100);
+    expect(result.results.every((row,index) => row.status === "existing" && row.resolvedTrackingTag === (index<2 ? "alternate-us-20" : "admin-us-20"))).toBe(true);
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(batch.mock.calls[0][0]).toHaveLength(1);
+    expect(preparedSql).toHaveLength(1);
+    expect(preparedSql.every(sql => sql.startsWith("\n      WITH incoming AS MATERIALIZED"))).toBe(true);
+    expect(kvDelete).not.toHaveBeenCalled();
+
+    // Compare every returned field to the original slow path, excluding only
+    // the intentionally fresh timestamp. A missing batch API forces fallback.
+    const slowDb = { prepare: env.DB.prepare.bind(env.DB) } as unknown as D1Database;
+    const slow = await syncAdminSheetRows({
+      db: slowDb, kv: env.KV, publicAppUrl: "https://dealsrky.com", rows,
+    });
+    const stable = (value: typeof result) => value.results.map(({ syncedAt, ...rest }) => rest);
+    expect(stable(result)).toEqual(stable(slow));
+
+    preparedSql.length = 0;
+    batch.mockClear();
+    const changed = await syncAdminSheetRows({
+      db, kv: env.KV, rows: [{ ...rows[0], customTitle: "Requested new title" }],
+    });
+    expect(changed.results[0].status).toBe("existing");
+    expect(preparedSql.some(sql => sql.includes("INSERT INTO agent_products"))).toBe(true);
+    expect(await env.DB.prepare("SELECT custom_title FROM agent_products WHERE product_id=7001 AND agent_id=502").first("custom_title")).toBe("Requested new title");
+  });
+
   it("uses the marketplace site-primary tag when tracking_tag is blank", async () => {
     await env.DB.prepare(
       `INSERT INTO products (id, asin, title, image_url, marketplace, status, is_active)
@@ -84,28 +164,79 @@ describe("admin sheet row sync", () => {
     await env.DB.prepare("DELETE FROM qa_mapping_update_count").run();
     await env.DB.prepare("INSERT INTO qa_mapping_update_count VALUES(0)").run();
     await env.DB.prepare("CREATE TRIGGER IF NOT EXISTS qa_mapping_update AFTER UPDATE ON agent_products BEGIN UPDATE qa_mapping_update_count SET n=n+1; END").run();
+    const kvDelete = vi.fn(async (_key: string) => undefined);
+    const kv = { delete: kvDelete } as unknown as KVNamespace;
     const sync = (customTitle: string | null) => syncAdminSheetRows({
-      db: env.DB, kv: env.KV, publicAppUrl: "https://dealsrky.com",
+      db: env.DB, kv, publicAppUrl: "https://dealsrky.com",
       rows: [{rowNumber: 2, asin: "B0NOOP0001", marketplace: "US", trackingTag: null, customTitle}],
     });
     const count = () => env.DB.prepare("SELECT n FROM qa_mapping_update_count").first<number>("n");
     const first = await sync(null);
     // syncedAt is intentionally refreshed for each successful import.
     const stableResult = (result: Awaited<ReturnType<typeof sync>>) => result.results.map(({syncedAt, ...rest}) => rest);
+    const initialInvalidations = kvDelete.mock.calls.length;
+    expect(initialInvalidations).toBeGreaterThan(0);
     for (let i=0; i<20; i++) expect(stableResult(await sync(null))).toEqual(stableResult(first));
     expect(await count()).toBe(0);
+    expect(kvDelete).toHaveBeenCalledTimes(initialInvalidations);
     await sync("Updated title");
     expect(await count()).toBe(1);
+    expect(kvDelete).toHaveBeenCalledTimes(initialInvalidations * 2);
     await sync("Updated title");
     expect(await count()).toBe(1);
+    expect(kvDelete).toHaveBeenCalledTimes(initialInvalidations * 2);
     await env.DB.prepare("UPDATE agent_products SET is_active=0 WHERE product_id=6090").run();
     await sync("Updated title");
     expect(await count()).toBe(3);
     expect(await env.DB.prepare("SELECT custom_title,is_active FROM agent_products WHERE product_id=6090").first()).toEqual({custom_title:"Updated title",is_active:1});
+    expect(kvDelete).toHaveBeenCalledTimes(initialInvalidations * 3);
     await sync(null);
     expect(await count()).toBe(4);
+    expect(kvDelete).toHaveBeenCalledTimes(initialInvalidations * 4);
     expect(await env.DB.prepare("SELECT custom_title FROM agent_products WHERE product_id=6090").first()).toEqual({custom_title:null});
     await env.DB.prepare("DROP TRIGGER qa_mapping_update").run();
+  });
+
+  it("invalidates public caches when a disabled tracking owner is reactivated without changing its mapping", async () => {
+    await env.DB.prepare("UPDATE tracking_ids SET is_active=0 WHERE id=5001").run();
+    await env.DB.prepare(
+      "INSERT INTO agents (id,slug,name,is_active) VALUES (506,'dormant-owner','Dormant Owner',0)"
+    ).run();
+    await env.DB.prepare(
+      "INSERT INTO tracking_ids (id,agent_id,tag,marketplace,is_default,is_site_primary,is_active) VALUES (5010,506,'dormant-owner-20','US',1,0,0)"
+    ).run();
+    await env.DB.prepare(
+      "INSERT INTO products (id,asin,title,image_url,marketplace,status,is_active) VALUES (6013,'B0DORMNT01','Dormant Product','https://img.test/dormant.jpg','US','active',1)"
+    ).run();
+    await env.DB.prepare(
+      "INSERT INTO agent_products (agent_id,product_id,tracking_id,is_active) VALUES (506,6013,5010,1)"
+    ).run();
+
+    const kvDelete = vi.fn(async (_key: string) => undefined);
+    const result = await syncAdminSheetRows({
+      db: env.DB,
+      kv: { delete: kvDelete } as unknown as KVNamespace,
+      publicAppUrl: "https://dealsrky.com",
+      rows: [{
+        rowNumber: 7,
+        asin: "B0DORMNT01",
+        marketplace: "US",
+        trackingTag: "dormant-owner-20",
+        previousResolvedTrackingTag: "dormant-owner-20",
+        previousAgentSlug: "dormant-owner",
+        customTitle: null,
+      }],
+    });
+
+    expect(result.results[0]).toMatchObject({
+      status: "existing",
+      resolvedTrackingTag: "dormant-owner-20",
+      bridgePageUrl: "https://dealsrky.com/dormant-owner/us/B0DORMNT01",
+    });
+    expect(await env.DB.prepare("SELECT is_active FROM agents WHERE id=506").first()).toEqual({is_active:1});
+    expect(await env.DB.prepare("SELECT is_active FROM tracking_ids WHERE id=5010").first()).toEqual({is_active:1});
+    expect(await env.DB.prepare("SELECT agent_id,tracking_id,is_active FROM agent_products WHERE product_id=6013").first()).toEqual({agent_id:506,tracking_id:5010,is_active:1});
+    expect(kvDelete).toHaveBeenCalled();
   });
 
   it("preserves the existing mapping when the editable sheet tag is blank", async () => {
@@ -405,13 +536,23 @@ describe("admin sheet row sync", () => {
           previousAgentSlug: "duplicate-owner",
           customTitle: null,
         },
+        {
+          rowNumber: 22,
+          asin: "B0DUPSEQ01",
+          marketplace: "US",
+          trackingTag: "duplicate-first-20",
+          previousResolvedTrackingTag: "duplicate-old-20",
+          previousAgentSlug: "duplicate-owner",
+          customTitle: null,
+        },
       ],
     });
 
-    expect(result.results.map((item) => item.rowNumber)).toEqual([20, 21]);
+    expect(result.results.map((item) => item.rowNumber)).toEqual([20, 21, 22]);
     expect(result.results.map((item) => item.resolvedTrackingTag)).toEqual([
       "duplicate-first-20",
       "duplicate-second-20",
+      "duplicate-first-20",
     ]);
 
     const tracking = await env.DB.prepare(
@@ -419,7 +560,7 @@ describe("admin sheet row sync", () => {
        FROM tracking_ids
        WHERE agent_id = 505 AND marketplace = 'US' AND is_active = 1`
     ).first<{ id: number; tag: string }>();
-    expect(tracking).toEqual({ id: 5008, tag: "duplicate-second-20" });
+    expect(tracking).toEqual({ id: 5008, tag: "duplicate-first-20" });
 
     const mapping = await env.DB.prepare(
       `SELECT tracking_id

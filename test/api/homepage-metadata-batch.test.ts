@@ -34,6 +34,7 @@ describe("homepage metadata read batch",()=>{
    expect(result.allProducts.map(row=>row.id)).toEqual(oldCatalog.map(row=>row.id));
    expect(result.topProducts.map(row=>row.id)).toEqual(oldRanking.topRows.slice(0,6).map(row=>row.id));
    expect(result.trendingProducts).toEqual(result.topProducts);
+   expect(result.trendingProducts).toBe(result.topProducts);
   }
  });
 });

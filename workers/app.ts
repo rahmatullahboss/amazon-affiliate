@@ -4,11 +4,15 @@ import type { Bindings } from "../server/utils/types";
 // the complete declared application binding contract for typed handler calls.
 type PublicationBindings = {
   PUBLIC_RENDER_PUBLICATION?: string;
+  PUBLICATION_CATALOG_SYNC?: string;
   PUBLICATION_SNAPSHOTS?: R2Bucket;
   PUBLICATION_VERSION?: { id: string };
+  PREVIEW_PUBLISHER_AUTH?: string;
 };
 type Env = Cloudflare.Env & Bindings & PublicationBindings;
-import { shouldRedirectToPublicAppUrl } from "../server/utils/url";
+import { shouldRedirectParsedPublicAppUrl } from "../server/utils/url";
+import { isPublicReadApiRequest, isSheetRowWebhookRequest } from "../server/utils/public-read-route";
+import { applyPreviewNoIndex, applyPreviewVersion, isAuthorizedPreviewPublicationTick, previewRobotsTxt, publicationOriginSetting } from "../server/utils/preview-runtime";
 
 declare module "react-router" {
   export interface AppLoadContext {
@@ -159,22 +163,68 @@ async function buildSitemapResponse(env: Env): Promise<Response> {
   });
 }
 
+// The parsed origin is immutable for the configured string. Never cache
+// request, tenant, database revision or binding objects in this memo.
+let publicationOriginMemo:{configured:string;origin:string|null}|undefined;
 // Optional prototype bindings; no production resources are provisioned here.
 function publicationConfig(env: Env) {
   const options: PublicationBindings = env;
   if (options.PUBLIC_RENDER_PUBLICATION !== "on" ||
       !options.PUBLICATION_SNAPSHOTS || !options.PUBLICATION_VERSION?.id) return null;
-  try {
-    const origin = new URL(env.PUBLIC_APP_URL || PUBLIC_SITE_URL).origin;
-    return { db: env.DB, bucket: options.PUBLICATION_SNAPSHOTS, version: options.PUBLICATION_VERSION.id, origin };
-  } catch { return null; }
+  const configured=publicationOriginSetting(env.ENVIRONMENT, env.PUBLIC_APP_URL, PUBLIC_SITE_URL);
+  if (!configured) return null;
+  if(publicationOriginMemo?.configured!==configured){
+    let origin:string|null=null;
+    try{origin=new URL(configured).origin;}catch{}
+    publicationOriginMemo={configured,origin};
+  }
+  const origin=publicationOriginMemo.origin;
+  return origin?{db:env.DB,bucket:options.PUBLICATION_SNAPSHOTS,version:options.PUBLICATION_VERSION.id,origin}:null;
+}
+
+function applyDocumentPolicy(headers:Headers, env:Env){
+  headers.set("Cache-Control","no-store, no-cache, must-revalidate");
+  headers.set("X-Frame-Options","DENY");
+  headers.set("X-Content-Type-Options","nosniff");
+  headers.set("Referrer-Policy","strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy","camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  applyPreviewNoIndex(headers, env.ENVIRONMENT);
+  applyPreviewVersion(headers, env);
+}
+
+async function runPublicationTickForEnvironment(env:Env, ctx:ExecutionContext){
+  const publication=publicationConfig(env);
+  if(!publication)return null;
+  const {runPublicationTick}=await import("../server/services/public-render-publication");
+  const options:PublicationBindings=env;
+  return runPublicationTick({
+    ...publication,
+    autoEnroll:options.PUBLICATION_CATALOG_SYNC==="on",
+    render:request=>requestHandler(request,{cloudflare:{env,ctx,publicRenderFill:true}}),
+  });
 }
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/__preview/publication-tick") {
+      if (!isAuthorizedPreviewPublicationTick(env, request)) {
+        return new Response("Not Found", {
+          status: 404,
+          headers: { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" },
+        });
+      }
+      const result = await runPublicationTickForEnvironment(env, ctx);
+      const headers = applyPreviewVersion(new Headers({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive" }), env);
+      if (result === null) {
+        return new Response(JSON.stringify({ error: "Preview publication is not enabled" }), { status: 503, headers });
+      }
+      return new Response(JSON.stringify(result ?? { skipped: "lease-held" }), { status: 200, headers });
+    }
     const acceptsHtml = (request.headers.get("accept") || "").includes("text/html");
-    const canonicalUrl = shouldRedirectToPublicAppUrl(request.url, env);
+    const canonicalUrl = String(env.ENVIRONMENT)==="preview"
+      ? shouldRedirectParsedPublicAppUrl(url,{PUBLIC_APP_URL:publicationOriginSetting(env.ENVIRONMENT,env.PUBLIC_APP_URL,PUBLIC_SITE_URL) ?? undefined})
+      : shouldRedirectParsedPublicAppUrl(url, env);
 
     if (canonicalUrl && (request.method === "GET" || request.method === "HEAD")) {
       return Response.redirect(canonicalUrl, 301);
@@ -185,6 +235,17 @@ export default {
     }
 
     if (url.pathname === "/robots.txt") {
+      const previewRobots = previewRobotsTxt(env.ENVIRONMENT);
+      if (previewRobots) {
+        return new Response(previewRobots, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
+          },
+        });
+      }
       return new Response(
         [
           "User-agent: *",
@@ -207,6 +268,15 @@ export default {
     }
 
     if (url.pathname === "/sitemap.xml") {
+      if (String(env.ENVIRONMENT) === "preview") {
+        return new Response("Not Found", {
+          status: 404,
+          headers: {
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
+          },
+        });
+      }
       return buildSitemapResponse(env);
     }
 
@@ -229,6 +299,23 @@ export default {
       });
     }
 
+    // The exact public GET cohort does not need the admin/auth/ingestion
+    // module graph. All other methods and paths retain original dispatch.
+    if(isPublicReadApiRequest(request.method,url.pathname)){
+      const {publicReadApi}=await import("../server/public-read-api");
+      if(String(env.ENVIRONMENT)!=="preview") return publicReadApi.fetch(request,env,ctx);
+      const response=await publicReadApi.fetch(request,env,ctx);
+      applyPreviewVersion(response.headers,env);
+      return response;
+    }
+    // Measured live webhook cohort does not require admin/auth/blog routers.
+    if(isSheetRowWebhookRequest(request.method,url.pathname)){
+      const {webhookApi}=await import("../server/webhook-api");
+      if (String(env.ENVIRONMENT) !== "preview") return webhookApi.fetch(request,env,ctx);
+      const response = await webhookApi.fetch(request,env,ctx);
+      applyPreviewVersion(response.headers, env);
+      return response;
+    }
     // Load Hono only for API and tracked redirects, not document/robots requests.
     if (url.pathname.startsWith("/go/") || url.pathname.startsWith("/api/")) {
       const { apiApp } = await import("../server/api");
@@ -236,14 +323,18 @@ export default {
     }
 
     // Publication mode is opt-in; request handling never generates or writes HTML.
-    const publication = publicationConfig(env);
-    let published: Response | undefined;
-    if (publication && /^\/deals\/[A-Z0-9]{10}$/.test(url.pathname)) {
-      const { readPublishedProduct } = await import("../server/services/public-render-publication");
-      published = await readPublishedProduct({ ...publication, request });
+    const publication = request.method==="GET" && /^\/deals\/[A-Z0-9]{10}$/.test(url.pathname) ? publicationConfig(env) : null;
+    if (publication) {
+      const { readPublishedProduct } = await import("../server/services/public-render-reader");
+      const published = await readPublishedProduct({ ...publication, request, url });
+      if(published){
+        // The snapshot store constructed this response with mutable headers.
+        // Reapply the exact document policy without a second body wrapper.
+        applyDocumentPolicy(published.headers, env);
+        return published;
+      }
     }
-    // Both paths must pass through the same document response policy below.
-    const response = published ?? await requestHandler(request, {
+    const response = await requestHandler(request, {
       cloudflare: { env, ctx },
     });
 
@@ -257,36 +348,24 @@ export default {
 
     const contentType = response.headers.get("content-type") || "";
     if (contentType.includes("text/html")) {
-      const headers = new Headers(response.headers);
-      headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
-      headers.set("X-Frame-Options", "DENY");
-      headers.set("X-Content-Type-Options", "nosniff");
-      headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-      headers.set(
-        "Permissions-Policy",
-        "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
-      );
-
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
+      // Native SSR produces a mutable Response. Avoid wrapping the stream
+      // and cloning its headers again. Preserve immutable-response fallback.
+      try{
+        applyDocumentPolicy(response.headers, env);
+        return response;
+      }catch{
+        const headers=new Headers(response.headers);
+        applyDocumentPolicy(headers, env);
+        return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+      }
     }
 
     return response;
   },
   async scheduled(event, env, ctx) {
-    if (event.cron === "*/5 * * * *") {
-      const publication = publicationConfig(env);
-      if (publication) {
-        const { publishProductBatch } = await import("../server/services/public-render-publication");
-        const result = await publishProductBatch({
-          ...publication,
-          render: request => requestHandler(request, { cloudflare: { env, ctx, publicRenderFill: true } }),
-        });
-        console.log("[PUBLICATION_RENDER]", JSON.stringify(result));
-      }
+    if (event.cron === "*/5 * * * *" || event.cron === "* * * * *") {
+      const result = await runPublicationTickForEnvironment(env, ctx);
+      if (result !== null) console.log("[PUBLICATION_RENDER]", JSON.stringify(result ?? { skipped: "lease-held" }));
       return;
     }
     if (event.cron !== "0 * * * *") return;

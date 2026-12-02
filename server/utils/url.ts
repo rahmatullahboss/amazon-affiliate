@@ -20,12 +20,21 @@ export function shouldRedirectToPublicAppUrl(
 ): string | null {
   const configuredOrigin = env.PUBLIC_APP_URL ? normalizeOrigin(env.PUBLIC_APP_URL) : null;
   if (!configuredOrigin) return null;
+  return shouldRedirectParsedPublicAppUrl(new URL(requestUrl), env);
+}
 
-  const currentUrl = new URL(requestUrl);
-  const targetUrl = new URL(configuredOrigin);
-
-  if (currentUrl.host === targetUrl.host) return null;
+// The Worker already parsed the request URL. Only workers.dev aliases can
+// redirect; canonical requests need no configured-origin parsing.
+export function shouldRedirectParsedPublicAppUrl(
+  currentUrl: URL,
+  env: Pick<Bindings, 'PUBLIC_APP_URL'>
+): string | null {
   if (!currentUrl.hostname.endsWith('.workers.dev')) return null;
+  const configuredOrigin = env.PUBLIC_APP_URL ? normalizeOrigin(env.PUBLIC_APP_URL) : null;
+  if (!configuredOrigin) return null;
+  const targetUrl = new URL(configuredOrigin);
+  if (currentUrl.host === targetUrl.host) return null;
+  currentUrl = new URL(currentUrl);
 
   currentUrl.protocol = targetUrl.protocol;
   currentUrl.host = targetUrl.host;

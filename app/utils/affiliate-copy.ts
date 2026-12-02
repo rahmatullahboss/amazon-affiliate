@@ -1,3 +1,9 @@
+// Only generated, absolute affiliate destinations bypass Router resolution.
+// Internal, malformed and unrelated links must keep original Link behavior.
+export function isPublicAmazonAffiliateHref(value:string):boolean {
+  return /^https:\/\/www\.amazon\.(?:com|ca|co\.uk|de|it|fr|es)\/dp\/[A-Z0-9]{10}\?tag=[a-z0-9][a-z0-9_-]{1,79}$/i.test(value);
+}
+
 export const AMAZON_PRIMARY_CTA_LABEL = "View on Amazon";
 export const BROWSE_PICKS_LABEL = "Browse Picks";
 export const HOME_HERO_EYEBROW = "Buying Guides & Curated Picks";

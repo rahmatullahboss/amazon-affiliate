@@ -45,25 +45,30 @@ export function slugifyClientTitle(value: string): string {
     .slice(0, 80);
 }
 
+let blogDateFormatter: Intl.DateTimeFormat | undefined;
+
 export function formatBlogDate(value: string | null): string {
   if (!value) {
     return "Draft";
   }
 
-  return new Intl.DateTimeFormat("en-US", {
+  // Date formatting is shared by every public blog card. Construct the
+  // immutable formatter once per isolate instead of once for each card.
+  blogDateFormatter ??= new Intl.DateTimeFormat("en-US", {
     year: "numeric",
     month: "long",
     day: "numeric",
-  }).format(new Date(value));
+  });
+
+  return blogDateFormatter.format(new Date(value));
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+};
+
 function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+  return value.replace(/[&<>"']/g, character => HTML_ENTITIES[character]);
 }
 
 function stripHtmlTags(value: string): string {

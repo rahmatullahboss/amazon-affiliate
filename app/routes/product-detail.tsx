@@ -1,13 +1,13 @@
 import type { Route } from "./+types/product-detail";
 import { Link } from "react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ProductCard } from "../components/home/ProductCard";
 import { ShareButtons } from "../components/ShareButtons";
 import { ImageGallery } from "../components/product/ImageGallery";
 import { AdBanner } from "../components/AdBanner";
 import {
   getInitialPublicMarketplace,
-  getProductEditorialSections,
+  renderProductEditorialHtml,
   getProductDetailTitleClass,
   getPublicProductPageCallout,
 } from "../utils/product-detail";
@@ -18,7 +18,7 @@ import {
 } from "../utils/affiliate-copy";
 import { buildSeoMeta } from "../utils/seo";
 import { getZarazAttributionPayload, setZarazContext, trackZaraz } from "../utils/zaraz";
-import { getPublicProductAffiliateHrefs } from "../../server/services/public-product-affiliate";
+import { createAmazonAffiliateHref, PUBLIC_AFFILIATE_TAG_SQL } from "../../server/services/public-product-affiliate";
 
 interface ProductRow {
   id: number;
@@ -50,13 +50,17 @@ interface ProductDetailData {
 }
 
 function buildEditorialExcerpt(reviewContent: string | null, title: string): string {
-  const firstMeaningfulLine = reviewContent
-    ?.split("\n")
-    .map((line) => line.trim())
-    .find((line) => line.length > 0 && !line.startsWith("•"));
-
-  if (firstMeaningfulLine) {
-    return firstMeaningfulLine;
+  // SEO needs only the first non-bullet line. Avoid splitting and trimming
+  // the entire editorial body (which can be large).
+  if (reviewContent) {
+    let start = 0;
+    while (start < reviewContent.length) {
+      const end = reviewContent.indexOf("\n", start);
+      const line = reviewContent.slice(start, end === -1 ? undefined : end).trim();
+      if (line && !line.startsWith("•")) return line;
+      if (end === -1) break;
+      start = end + 1;
+    }
   }
 
   return `Explore ${title} and continue to the final retailer page for the latest price, delivery details, and checkout.`;
@@ -79,21 +83,69 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
   const env = context.cloudflare.env;
   const asin = params.asin;
 
-  const { results: productMatches } = await env.DB
-    .prepare(
-      `
-        SELECT id, asin, title, image_url, category, marketplace, review_content, product_images
-        FROM products
-        WHERE asin = ? AND is_active = 1 AND status = 'active' AND is_adult = 0
-        ORDER BY created_at DESC, id DESC
-      `
-    )
-    .bind(asin)
-    .all<ProductRow>();
-
   const requestedMarketplace = new URL(request.url).searchParams.get("market")?.toUpperCase();
-  const product = productMatches.find((p) => p.marketplace === requestedMarketplace) ??
+  // Batch the two dependent reads in one D1 round trip. SQL selects the same
+  // market variant as the loader; both related branches retain their indexed
+  // ordering/limit. LIMIT 0 prevents scanning the unused branch.
+  // ECMAScript trim whitespace, not SQLite's default ASCII-space-only trim.
+  type WithTracking<T> = T & { tracking_tag: string | null };
+  const [matchesResult, relatedResult] = await env.DB.batch<WithTracking<ProductRow | RelatedProductRow>>([
+    env.DB.prepare(`
+      WITH chosen AS MATERIALIZED (
+        SELECT id FROM products
+        WHERE asin = ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
+        ORDER BY CASE WHEN marketplace COLLATE BINARY = ?2 THEN 0 ELSE 1 END,
+                 created_at DESC, id DESC
+        LIMIT 1
+      )
+      SELECT p.id, p.asin, p.title, p.image_url, p.category, p.marketplace,
+        CASE WHEN p.id = (SELECT id FROM chosen) THEN p.review_content END AS review_content,
+        CASE WHEN p.id = (SELECT id FROM chosen) THEN p.product_images END AS product_images,
+        ${PUBLIC_AFFILIATE_TAG_SQL} AS tracking_tag
+      FROM products p
+      WHERE p.asin = ?1 AND p.is_active = 1 AND p.status = 'active' AND p.is_adult = 0
+      ORDER BY p.created_at DESC, p.id DESC
+    `).bind(asin, requestedMarketplace ?? null),
+    env.DB.prepare(`
+      WITH selected AS MATERIALIZED (
+        SELECT category
+        FROM products
+        WHERE asin = ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
+        ORDER BY CASE WHEN marketplace COLLATE BINARY = ?2 THEN 0 ELSE 1 END,
+                 created_at DESC, id DESC
+        LIMIT 1
+      ),
+      choice AS MATERIALIZED (
+        SELECT category,
+          COALESCE(trim(category, char(9,10,11,12,13,32,160,5760,
+            8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,
+            8232,8233,8239,8287,12288,65279)) <> '', 0) AS has_category
+        FROM selected
+      ), related AS MATERIALIZED (
+      SELECT * FROM (
+        SELECT id, asin, title, image_url, category, marketplace
+        FROM products
+        WHERE category = (SELECT category FROM choice)
+          AND asin != ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
+        ORDER BY created_at DESC
+        LIMIT CASE WHEN (SELECT has_category FROM choice) = 1 THEN 12 ELSE 0 END
+      )
+      UNION ALL
+      SELECT * FROM (
+        SELECT id, asin, title, image_url, category, marketplace
+        FROM products
+        WHERE asin != ?1 AND is_active = 1 AND status = 'active' AND is_adult = 0
+        ORDER BY created_at DESC
+        LIMIT CASE WHEN (SELECT has_category FROM choice) = 0 THEN 12 ELSE 0 END
+      ))
+      SELECT p.*, ${PUBLIC_AFFILIATE_TAG_SQL} AS tracking_tag FROM related p
+    `).bind(asin, requestedMarketplace ?? null),
+  ]);
+  const productMatches = matchesResult.results as WithTracking<ProductRow>[];
+  const related = relatedResult.results as WithTracking<RelatedProductRow>[];
+  const selected = productMatches.find((p) => p.marketplace === requestedMarketplace) ??
     productMatches[0] ?? null;
+  const product = selected && (({ tracking_tag: _tag, ...row }) => row)(selected);
 
   if (!product) {
     throw new Response("Not Found", { status: 404 });
@@ -107,49 +159,23 @@ export async function loader({ params, context, request }: Route.LoaderArgs) {
     )
   ).sort((left, right) => left.localeCompare(right));
 
-  const relatedQuery =
-    product.category && product.category.trim().length > 0
-      ? env.DB.prepare(
-          `
-            SELECT id, asin, title, image_url, category, marketplace
-            FROM products
-            WHERE category = ? AND asin != ? AND is_active = 1 AND status = 'active' AND is_adult = 0
-            ORDER BY created_at DESC
-            LIMIT 12
-          `
-        ).bind(product.category, asin)
-      : env.DB.prepare(
-          `
-            SELECT id, asin, title, image_url, category, marketplace
-            FROM products
-            WHERE asin != ? AND is_active = 1 AND status = 'active' AND is_adult = 0
-            ORDER BY created_at DESC
-            LIMIT 12
-          `
-        ).bind(asin);
-
-  const { results: related } = await relatedQuery.all<RelatedProductRow>();
-
-  const affiliateLinks = await getPublicProductAffiliateHrefs(
-    env.DB, [...productMatches, ...(related ?? [])]
-  );
   const amazonUrlsByMarketplace: Record<string, string> = {};
   for (const match of productMatches) {
     if (match.marketplace) {
-      const href = affiliateLinks.get(match.id);
+      const href = createAmazonAffiliateHref(match.asin, match.marketplace, match.tracking_tag);
       if (href) amazonUrlsByMarketplace[match.marketplace] = href;
     }
   }
-  const relatedAmazonUrls = Object.fromEntries(
-    (related ?? []).flatMap((p) => {
-      const href = affiliateLinks.get(p.id);
-      return href ? [[p.id, href]] : [];
-    })
-  ) as Record<number, string>;
+  const relatedAmazonUrls: Record<number, string> = {};
+  const relatedProducts = related.map(({ tracking_tag, ...row }) => {
+    const href = createAmazonAffiliateHref(row.asin, row.marketplace, tracking_tag);
+    if (href) relatedAmazonUrls[row.id] = href;
+    return row;
+  });
 
   return {
     product,
-    relatedProducts: related || [],
+    relatedProducts,
     canonicalPath: `/deals/${asin}`,
     availableMarketplaces,
     amazonUrlsByMarketplace,
@@ -183,7 +209,7 @@ export default function ProductDetail({ loaderData }: Route.ComponentProps) {
   const [copiedDetails, setCopiedDetails] = useState(false);
   const galleryImages = parseJsonArray(product.product_images);
   const publicProductCallout = getPublicProductPageCallout();
-  const editorialSections = getProductEditorialSections(product.review_content);
+  const editorialHtml = useMemo(() => renderProductEditorialHtml(product.review_content), [product.review_content]);
   const [selectedMarketplace, setSelectedMarketplace] = useState<string | null>(
     getInitialPublicMarketplace(availableMarketplaces, product.marketplace)
   );
@@ -271,29 +297,7 @@ export default function ProductDetail({ loaderData }: Route.ComponentProps) {
                 <p className="text-xs font-bold uppercase tracking-[0.25em] text-primary">
                   Editorial Summary
                 </p>
-                <div className="mt-4 space-y-4">
-                  {editorialSections.map((section, index) => (
-                    <div
-                      key={`${section.heading}-${index}`}
-                      className="rounded-2xl border border-gray-200 bg-white/90 p-4"
-                    >
-                      <p className="text-sm font-bold text-gray-900">{section.heading}</p>
-                      {section.body ? (
-                        <p className="mt-2 text-sm leading-7 text-gray-700">{section.body}</p>
-                      ) : null}
-                      {section.bullets.length > 0 ? (
-                        <ul className="mt-3 space-y-2 text-sm leading-6 text-gray-700">
-                          {section.bullets.map((bullet) => (
-                            <li key={bullet} className="flex gap-2">
-                              <span className="mt-2 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-primary" />
-                              <span>{bullet}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
+                <div className="mt-4 space-y-4" dangerouslySetInnerHTML={{ __html: editorialHtml }} />
               </div>
             ) : (
               <p className="mt-4 text-sm leading-7 text-gray-600 md:mt-5">

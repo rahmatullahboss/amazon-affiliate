@@ -1,4 +1,5 @@
 import { Link } from "react-router";
+import { isPublicAmazonAffiliateHref } from "../../utils/affiliate-copy";
 
 interface ProductItem {
   id: number;
@@ -40,19 +41,24 @@ export function ProductCard({
   const primaryUrl = primaryHref || url;
 
   if (variant === "homepageCompact") {
+    // Generated retail URLs are external documents, not router destinations.
+    // Restrict the fast path to the exact supported affiliate URL shape.
+    const externalAmazon = isPublicAmazonAffiliateHref(primaryUrl);
+    const ctaClassName = "pc-compact-cta hover:bg-primary-hover";
+    const ctaContent = <><span className="sm:hidden">{primaryHref ? "Amazon" : "Details"}</span><span className="hidden sm:inline">{primaryCtaLabel}</span></>;
     return (
-      <article className="group pc-compact-outer hover:-translate-y-0.5 hover:shadow-[0_20px_60px_-30px_rgba(11,128,128,0.35)] sm:rounded-[1.5rem] sm:p-4">
-        <div className="pc-compact-head sm:mb-3 sm:gap-3">
-          <span className="pc-compact-market sm:text-[11px] sm:tracking-[0.22em]">
+      <article className="group pc-compact-outer hover:-translate-y-0.5 hover:shadow-[0_20px_60px_-30px_rgba(11,128,128,0.35)]">
+        <div className="pc-compact-head">
+          <span className="pc-compact-market">
             {item.marketplace || "US"}
           </span>
-          <span className="pc-compact-badge sm:inline">
+          <span className="pc-compact-badge">
             {badgeLabel || "Amazon"}
           </span>
         </div>
 
         <Link to={url} className="block">
-          <div className="pc-compact-frame sm:mb-4 sm:rounded-[1.2rem] sm:p-4">
+          <div className="pc-compact-frame">
             <img
               src={item.image_url}
               alt={item.title}
@@ -62,11 +68,11 @@ export function ProductCard({
           </div>
         </Link>
 
-        <span className="pc-compact-category sm:block">
+        <span className="pc-compact-category">
           {item.category || "General"}
         </span>
 
-        <h3 className="pc-compact-title sm:mt-2 sm:line-clamp-2 sm:text-base sm:leading-6">
+        <h3 className="pc-compact-title">
           {item.title}
         </h3>
 
@@ -74,13 +80,10 @@ export function ProductCard({
           <p className="pc-compact-description">{description}</p>
         ) : null}
 
-        <div className="pc-compact-actions sm:mt-4 sm:gap-3 sm:pt-0">
-          <Link
-            to={primaryUrl}
-            className="pc-compact-cta hover:bg-primary-hover sm:rounded-full sm:px-4 sm:py-2 sm:text-sm"
-          >
-            <span className="sm:hidden">{primaryHref ? "Amazon" : "Details"}</span><span className="hidden sm:inline">{primaryCtaLabel}</span>
-          </Link>
+        <div className="pc-compact-actions">
+          {externalAmazon
+            ? <a href={primaryUrl} className={ctaClassName}>{ctaContent}</a>
+            : <Link to={primaryUrl} className={ctaClassName}>{ctaContent}</Link>}
           {secondaryCtaLabel ? (
             <Link
               to={url}
@@ -97,37 +100,37 @@ export function ProductCard({
   return (
     <Link
       to={url}
-      className="group block rounded-[1.75rem] border border-gray-200 bg-white p-5 transition hover:-translate-y-0.5 hover:shadow-[0_20px_60px_-30px_rgba(11,128,128,0.35)]"
+      className="group pc-standard-outer hover:-translate-y-0.5 hover:shadow-[0_20px_60px_-30px_rgba(11,128,128,0.35)]"
     >
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <span className="text-[11px] font-bold uppercase tracking-[0.22em] text-gray-400">
+      <div className="pc-standard-head">
+        <span className="pc-standard-market">
           {item.marketplace || "US"}
         </span>
-        <span className="rounded-full bg-primary/10 px-3 py-1 text-[11px] font-semibold text-primary">
+        <span className="pc-standard-badge">
           Amazon
         </span>
       </div>
 
-      <div className="relative mb-5 flex aspect-square w-full items-center justify-center rounded-[1.4rem] bg-[#f5f8f8] p-5">
+      <div className="pc-standard-frame">
         <img 
           src={item.image_url} 
           alt={item.title} 
-          className="max-h-full max-w-full object-contain mix-blend-multiply transition-transform duration-300 group-hover:scale-105"
+          className="pc-standard-image group-hover:scale-105"
           loading="lazy"
         />
       </div>
 
-      <div className="flex flex-col text-left">
-        <span className="mb-2 block text-[11px] uppercase tracking-[0.22em] text-gray-500">
+      <div className="pc-standard-copy">
+        <span className="pc-standard-category">
           {item.category || "General"}
         </span>
 
-        <h3 className="line-clamp-3 text-base font-semibold leading-6 text-gray-900 transition-colors group-hover:text-primary">
+        <h3 className="pc-standard-title group-hover:text-primary">
           {item.title}
         </h3>
 
-        <div className="mt-5 flex items-center gap-1 pt-1">
-          <span className="text-sm font-semibold text-primary group-hover:underline">
+        <div className="pc-standard-actions">
+          <span className="pc-standard-cta group-hover:underline">
             {primaryCtaLabel} →
           </span>
         </div>

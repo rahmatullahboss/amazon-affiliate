@@ -31,6 +31,26 @@ export function createAmazonAffiliateHref(
   return buildAmazonUrl(asin.toUpperCase(), trackingTag, marketplace.toUpperCase());
 }
 
+// For an already-visible product row aliased as p, resolve the same ordered
+// valid mapping and site-primary fallback in its read transaction. SQL must
+// reject malformed tags before LIMIT 1, not after picking the first mapping.
+export const VALID_PROJECTED_TAG = `typeof(t.tag)='text' AND length(t.tag) BETWEEN 2 AND 80
+  AND instr(t.tag,char(0))=0 AND substr(t.tag,1,1) GLOB '[A-Za-z0-9]'
+  AND t.tag NOT GLOB '*[^A-Za-z0-9_-]*'`;
+export const PUBLIC_AFFILIATE_TAG_SQL = `COALESCE(
+  (SELECT t.tag FROM agent_products ap INDEXED BY idx_ap_product_active
+    CROSS JOIN tracking_ids t ON t.id=ap.tracking_id
+    CROSS JOIN agents a ON a.id=ap.agent_id
+    WHERE ap.product_id=p.id AND ap.is_active=1 AND a.is_active=1 AND t.is_active=1
+      AND t.marketplace=p.marketplace AND ${VALID_PROJECTED_TAG}
+    ORDER BY ap.show_on_homepage DESC,COALESCE(ap.homepage_rank,999999),
+      ap.updated_at DESC,ap.id DESC LIMIT 1),
+  (SELECT t.tag FROM tracking_ids t JOIN agents a ON a.id=t.agent_id
+    WHERE t.marketplace=p.marketplace AND t.is_active=1 AND t.is_site_primary=1
+      AND a.is_active=1 AND ${VALID_PROJECTED_TAG}
+    ORDER BY t.id DESC LIMIT 1)
+)`;
+
 export async function getPublicProductAffiliateHrefs(
   db: D1Database,
   products: PublicAffiliateProduct[],

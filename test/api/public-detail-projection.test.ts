@@ -1,6 +1,6 @@
 import { describe,it,expect } from "vitest";
 import { env } from "cloudflare:workers";
-import { loader as productLoader } from "../../app/routes/product-detail";
+import { loader as productLoader, meta as productMeta } from "../../app/routes/product-detail";
 import { loader as blogLoader } from "../../app/routes/blog-post";
 import { buildBlogExcerpt, estimateReadingMinutes } from "../../server/services/blog";
 
@@ -18,12 +18,27 @@ describe("public detail projections",()=>{
     expect(result.product).not.toHaveProperty("aplus_images");
     expect(result.availableMarketplaces).toEqual(["US"]);
     expect(new URL(result.amazonUrlsByMarketplace.US).searchParams.get("tag")).toBe("qa-detail-20");
+    const excerpt = (review_content: string | null) =>
+      productMeta({ data: { ...result, product: { ...result.product, review_content } } } as Parameters<typeof productMeta>[0])
+        .find(entry => "name" in entry && entry.name === "description");
+    const original = (review: string) => review.split("\n").map(line => line.trim()).find(line => line && !line.startsWith("•"));
+    const editorial = "\n \t• skip\r\n  First meaningful line  \n" + "Long unrelated body\n".repeat(1000);
+    expect(excerpt(editorial)).toMatchObject({content: original(editorial)});
+    expect(excerpt("\n• only bullets\n ")).toMatchObject({content: expect.stringContaining("Explore Detail QA")});
   });
   it("preserves article content, SEO, CTA metadata, reading time and publication gate without extra DB fields",async()=>{
     const db=env.DB,content="## Original article\n\nThis is the published body.";
     await db.prepare("INSERT INTO blog_posts(id,title,slug,content,excerpt,seo_title,seo_description,status,is_deleted,cta_label,cta_disclosure,generation_source,generation_provider,generation_topic,published_at) VALUES (90201,'Original title','qa-public-article',?,'Original excerpt','SEO title','SEO description','published',0,'Shop original','Original disclosure','ai','internal-provider','internal-topic',datetime('now'))").bind(content).run();
-    const args={request:new Request("https://dealsrky.com/blog/qa-public-article?market=US"),params:{slug:"qa-public-article"},context:{cloudflare:{env,ctx:{}}}} as Parameters<typeof blogLoader>[0];
+    let batches=0, statements=0;
+    const measuredDb=new Proxy(db,{get(target,prop){
+      if(prop==="batch")return async (queries:D1PreparedStatement[])=>{batches++;statements+=queries.length;return target.batch(queries);};
+      const value=Reflect.get(target,prop);
+      return typeof value==="function"?value.bind(target):value;
+    }});
+    const args={request:new Request("https://dealsrky.com/blog/qa-public-article?market=US"),params:{slug:"qa-public-article"},context:{cloudflare:{env:{...env,DB:measuredDb},ctx:{}}}} as Parameters<typeof blogLoader>[0];
     const result=await blogLoader(args);
+    expect(batches).toBe(1);
+    expect(statements).toBe(3);
     expect(result).toMatchObject({id:90201,content,title:"Original title",seo_title:"SEO title",seo_description:"SEO description",cta_label:"Shop original",cta_disclosure:"Original disclosure",excerpt_text:buildBlogExcerpt(content,"Original excerpt"),reading_minutes:estimateReadingMinutes(content)});
     for(const key of ["generation_provider","generation_topic","cover_image_key","is_deleted","deleted_at","created_at"])expect(result).not.toHaveProperty(key);
     await db.prepare("UPDATE blog_posts SET is_deleted=1 WHERE id=90201").run();

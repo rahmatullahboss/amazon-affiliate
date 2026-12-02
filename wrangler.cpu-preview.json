@@ -1,0 +1,132 @@
+{
+  "name": "dealsrky-bridge",
+  "main": "build/server/index.js",
+  "compatibility_date": "2025-04-04",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    }
+  },
+  "assets": {
+    "directory": "build/client",
+    "binding": "ASSETS"
+  },
+  "version_metadata": {
+    "binding": "PUBLICATION_VERSION"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dealsrky-cpu-preview-20261130",
+      "database_id": "3f2a7b3b-d67f-4885-8ade-b42040abdc50"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      "id": "5590d878ac4e45a5b6582c901612f717"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BLOG_IMAGES",
+      "bucket_name": "dealsrky-cpu-preview-images-20261130"
+    },
+    {
+      "binding": "PUBLICATION_SNAPSHOTS",
+      "bucket_name": "dealsrky-cpu-preview-snapshots-20261130"
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "preview",
+    "SUPPORTED_MARKETPLACES": "US,CA,UK,DE,IT,FR,ES",
+    "PUBLIC_APP_URL": "https://cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev",
+    "DEFAULT_AMAZON_TAG": "qa-fixture-us-20",
+    "DEFAULT_AMAZON_TAG_US": "qa-fixture-us-20",
+    "DEFAULT_AMAZON_TAG_CA": "qa-fixture-ca-20",
+    "DEFAULT_AMAZON_TAG_UK": "qa-fixture-uk-21",
+    "DEFAULT_AMAZON_TAG_DE": "qa-fixture-de-21",
+    "DEFAULT_AMAZON_TAG_IT": "qa-fixture-it-21",
+    "DEFAULT_AMAZON_TAG_FR": "qa-fixture-fr-21",
+    "DEFAULT_AMAZON_TAG_ES": "qa-fixture-es-21",
+    "BLOG_IMAGES_PUBLIC_BASE_URL": "",
+    "BLOG_AUTO_GENERATION": "off",
+    "PUBLIC_RENDER_PUBLICATION": "off",
+    "PUBLICATION_CATALOG_SYNC": "off",
+    "BLOG_AI_PRIMARY_MODEL": "",
+    "BLOG_AI_NEURON_DAILY_LIMIT": "10000",
+    "OLLAMA_CLOUD_BASE_URL": "",
+    "OLLAMA_CLOUD_MODEL": "",
+    "LWA_CREATORS_SCOPE": "creatorsapi::read"
+  },
+  "previews": {
+    "observability": {
+      "enabled": true,
+      "logs": {
+        "enabled": true,
+        "invocation_logs": true,
+        "persist": true
+      },
+      "traces": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "persist": true
+      }
+    },
+    "version_metadata": {
+      "binding": "PUBLICATION_VERSION"
+    },
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "dealsrky-cpu-preview-20261130",
+        "database_id": "3f2a7b3b-d67f-4885-8ade-b42040abdc50"
+      }
+    ],
+    "kv_namespaces": [
+      {
+        "binding": "KV",
+        "id": "5590d878ac4e45a5b6582c901612f717"
+      }
+    ],
+    "r2_buckets": [
+      {
+        "binding": "BLOG_IMAGES",
+        "bucket_name": "dealsrky-cpu-preview-images-20261130"
+      },
+      {
+        "binding": "PUBLICATION_SNAPSHOTS",
+        "bucket_name": "dealsrky-cpu-preview-snapshots-20261130"
+      }
+    ],
+    "vars": {
+      "ENVIRONMENT": "preview",
+      "SUPPORTED_MARKETPLACES": "US,CA,UK,DE,IT,FR,ES",
+      "PUBLIC_APP_URL": "https://cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev",
+      "DEFAULT_AMAZON_TAG": "qa-fixture-us-20",
+      "DEFAULT_AMAZON_TAG_US": "qa-fixture-us-20",
+      "DEFAULT_AMAZON_TAG_CA": "qa-fixture-ca-20",
+      "DEFAULT_AMAZON_TAG_UK": "qa-fixture-uk-21",
+      "DEFAULT_AMAZON_TAG_DE": "qa-fixture-de-21",
+      "DEFAULT_AMAZON_TAG_IT": "qa-fixture-it-21",
+      "DEFAULT_AMAZON_TAG_FR": "qa-fixture-fr-21",
+      "DEFAULT_AMAZON_TAG_ES": "qa-fixture-es-21",
+      "BLOG_IMAGES_PUBLIC_BASE_URL": "",
+      "BLOG_AUTO_GENERATION": "off",
+      "PUBLIC_RENDER_PUBLICATION": "off",
+      "PUBLICATION_CATALOG_SYNC": "off",
+      "BLOG_AI_PRIMARY_MODEL": "",
+      "BLOG_AI_NEURON_DAILY_LIMIT": "10000",
+      "OLLAMA_CLOUD_BASE_URL": "",
+      "OLLAMA_CLOUD_MODEL": "",
+      "LWA_CREATORS_SCOPE": "creatorsapi::read"
+    }
+  }
+}

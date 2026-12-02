@@ -21,15 +21,15 @@
     "@capacitor/browser": "^8.0.3",
     "@capacitor/cli": "^8.3.0",
     "@capacitor/core": "^8.3.0",
-    "@hono/zod-validator": "^0.5.0",
+    "@hono/zod-validator": "0.9.1",
     "@tailwindcss/vite": "^4.2.2",
-    "hono": "^4.7.11",
+    "hono": "4.13.23",
     "isbot": "^5.1.31",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "react-router": "7.18.7",
     "tailwindcss": "^4.2.2",
-    "zod": "^3.24.4"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.13.5",
