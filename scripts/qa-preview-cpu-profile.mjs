@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRouteRequest, parseRouteMix, summarizeMeasurements } from "../server/utils/preview-cpu-profile.mjs";
+import { createMixedProductPath, createRouteRequest, isAllowedPreviewTarget, parseRouteMix, summarizeMeasurements } from "../server/utils/preview-cpu-profile.mjs";
 
 function parseArgs(argv) {
   const result = {};
@@ -89,8 +89,7 @@ async function main() {
   // The version-specific host redirects to the canonical stable Preview origin
   // when publication is enabled. Associate every response with its required
   // version header while profiling the exact deployment ID, not "latest".
-  if (stableOrigin && target.hostname !== "cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev") throw new Error("Stable target requires the isolated Preview URL");
-  if (!stableOrigin && !target.hostname.startsWith(deploymentId.slice(0,8)+"-")) throw new Error("Deployment URL must match deployment ID");
+  if (!isAllowedPreviewTarget(target.hostname, deploymentId, stableOrigin)) throw new Error("Preview target must match the named isolated Preview or exact deployment ID");
   let webhookSecret = "";
   let publisherAuth = "";
   if (route === "webhook" || route === "mixed" || route === "scheduler") {
@@ -129,11 +128,8 @@ async function main() {
     let expectedMixedHit = null;
     if (selectedRoute === "product" && (productCount > 1 || missEvery)) {
       const index = productSequence++;
-      requestedProduct = `/deals/P${String(index % productCount + 1).padStart(9, "0")}`;
-      if (mode === "mixed" && missEvery) {
-        expectedMixedHit = (index + 1) % missEvery !== 0;
-        if (!expectedMixedHit) requestedProduct += "?market=US";
-      }
+      requestedProduct = createMixedProductPath(index, productCount, mode === "mixed" ? missEvery : 0);
+      if (mode === "mixed" && missEvery) expectedMixedHit = (index + 1) % missEvery !== 0;
     }
     const startedAt = performance.now();
     try {

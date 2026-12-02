@@ -7,7 +7,7 @@ const DEFAULT_SCRIPT_NAME = "dealsrky-bridge";
 const MAX_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 const WORKERS_QUERY = `
-query GetWorkersAnalytics($accountTag: string, $datetimeStart: string, $datetimeEnd: string, $scriptName: string) {
+query GetWorkersAnalytics($accountTag: string, $datetimeStart: string, $datetimeEnd: string, $scriptName: string, $expectedVersion: string) {
   viewer {
     accounts(filter: { accountTag: $accountTag }) {
       workersInvocationsAdaptive(
@@ -17,6 +17,7 @@ query GetWorkersAnalytics($accountTag: string, $datetimeStart: string, $datetime
           datetime_geq: $datetimeStart
           datetime_lt: $datetimeEnd
           isPreview: 0
+          scriptVersion: $expectedVersion
         }
       ) {
         sum {
@@ -30,11 +31,39 @@ query GetWorkersAnalytics($accountTag: string, $datetimeStart: string, $datetime
         }
         dimensions {
           scriptVersion
+          previewSlug
         }
       }
     }
   }
 }`;
+
+const PREVIEW_WORKERS_QUERY = `
+query GetPreviewWorkersAnalytics($accountTag: string, $datetimeStart: string, $datetimeEnd: string, $scriptName: string, $expectedVersion: string, $previewSlug: string) {
+  viewer {
+    accounts(filter: { accountTag: $accountTag }) {
+      workersInvocationsAdaptive(
+        limit: 100
+        filter: {
+          scriptName: $scriptName
+          datetime_geq: $datetimeStart
+          datetime_lt: $datetimeEnd
+          isPreview: 1
+          previewSlug: $previewSlug
+          scriptVersion: $expectedVersion
+        }
+      ) {
+        sum { requests errors }
+        quantiles { cpuTimeP50 cpuTimeP95 cpuTimeP99 }
+        dimensions { scriptVersion previewSlug }
+      }
+    }
+  }
+}`;
+
+export function buildAnalyticsQuery(isPreview) {
+  return isPreview ? PREVIEW_WORKERS_QUERY : WORKERS_QUERY;
+}
 
 export function parseObservationWindows(args) {
   if (!Array.isArray(args) || args.length < 4 || args.length % 2 !== 0) {
@@ -74,6 +103,12 @@ function finiteMetric(value, label) {
     throw new Error("Cloudflare response has an invalid " + label);
   }
   return number;
+}
+
+export function selectExactVersionRows(rows, expectedVersion, previewSlug = null) {
+  if (typeof expectedVersion !== "string" || !expectedVersion.trim()) throw new Error("Cloudflare Analytics requires an exact Worker version");
+  if (!Array.isArray(rows)) return [];
+  return rows.filter(row => row?.dimensions?.scriptVersion === expectedVersion && (!previewSlug || row?.dimensions?.previewSlug === previewSlug));
 }
 
 export function summarizeVersionRows(rows) {
@@ -139,12 +174,14 @@ async function queryWindow(window, options) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      query: options.previewSlug ? WORKERS_QUERY.replace('isPreview: 0','isPreview: 1, previewSlug: "' + options.previewSlug + '"') : WORKERS_QUERY,
+      query: buildAnalyticsQuery(options.isPreview),
       variables: {
         accountTag: options.accountTag,
         datetimeStart: window.from,
         datetimeEnd: window.to,
         scriptName: options.scriptName,
+        expectedVersion: options.expectedVersion,
+        ...(options.isPreview ? { previewSlug: options.previewSlug } : {}),
       },
     }),
     signal: AbortSignal.timeout(20000),
@@ -160,15 +197,22 @@ async function queryWindow(window, options) {
 
   const account = payload.data?.viewer?.accounts?.[0];
   if (!account) throw new Error("Cloudflare Analytics returned no matching account");
-  const summary = summarizeVersionRows(account.workersInvocationsAdaptive);
+  const rawRows = account.workersInvocationsAdaptive;
+  const rows = selectExactVersionRows(rawRows, options.expectedVersion, options.isPreview ? options.previewSlug : null);
+  if (rows.length === 0) {
+    const versions = [...new Set((rawRows ?? []).map(row => row?.dimensions?.scriptVersion).filter(Boolean))];
+    const slugs = [...new Set((rawRows ?? []).map(row => row?.dimensions?.previewSlug).filter(Boolean))];
+    throw new Error("No Cloudflare Analytics rows for exact version " + options.expectedVersion + "; returned versions: " + versions.join(", ") + "; preview slugs: " + slugs.join(", "));
+  }
+  const summary = summarizeVersionRows(rows);
   const expectedVersion = options.expectedVersion || null;
   const expectedVersionMetrics = expectedVersion === null ? null : summary.versions.find(row => row.version === expectedVersion) ?? null;
   return {
     from: window.from,
     to: window.to,
     scriptName: options.scriptName,
-    isPreview: Boolean(options.previewSlug),
-    previewSlug: options.previewSlug ?? null,
+    isPreview: Boolean(options.isPreview),
+    previewSlug: options.previewSlug ?? rows[0]?.dimensions?.previewSlug ?? null,
     ...summary,
     expectedVersion,
     expectedVersionMetrics,
@@ -183,14 +227,18 @@ async function main() {
   const token = process.env.CLOUDFLARE_API_TOKEN;
   if (!token) throw new Error("CLOUDFLARE_API_TOKEN is required; no credential is printed");
   const previewSlug = process.env.EXPECTED_PREVIEW_SLUG || null;
-  if (previewSlug && !/^[a-z0-9-]{1,63}$/.test(previewSlug)) throw new Error('Invalid Preview slug');
-  if (previewSlug && !process.env.EXPECTED_WORKER_VERSION) throw new Error('Preview requires exact deployment identity');
+  if (previewSlug && !/^[a-z0-9_-]{1,63}$/.test(previewSlug)) throw new Error('Invalid Preview slug');
+  const isPreview = process.env.EXPECTED_PREVIEW === "1" || Boolean(previewSlug);
+  const expectedVersion = process.env.EXPECTED_WORKER_VERSION || null;
+  if (!expectedVersion) throw new Error('EXPECTED_WORKER_VERSION is required for exact-version Analytics');
+  if (isPreview && !previewSlug) throw new Error('Preview Analytics requires EXPECTED_PREVIEW_SLUG');
   const options = {
     token,
     previewSlug,
+    isPreview,
     accountTag: process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_ACCOUNT_TAG,
     scriptName: process.env.CLOUDFLARE_WORKER_NAME || DEFAULT_SCRIPT_NAME,
-    expectedVersion: process.env.EXPECTED_WORKER_VERSION || null,
+    expectedVersion,
   };
   for (const window of windows) {
     const result = await queryWindow(window, options);

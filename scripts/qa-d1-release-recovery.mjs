@@ -12,6 +12,7 @@ const migrations = [
   "0035_public_render_publication.sql",
   "0037_public_render_scalable_queue.sql",
   "0038_public_render_scan_checkpoint.sql",
+  "0039_public_render_enrolled_scope_optimization.sql",
 ];
 const rollback = "pilot/publication/rollback/remove-publication-schema.sql";
 const sha = value => createHash("sha256").update(value).digest("hex");

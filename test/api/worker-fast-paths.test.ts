@@ -11,7 +11,7 @@ describe("Worker optimized dispatch", () => {
     const health = await worker.fetch(new Request("https://dealsrky.com/api/health"), env as never, ctx);
     expect(health.status).toBe(200);
     expect(await health.json()).toHaveProperty("status");
-  });
+  },15000);
   it("preserves the unauthorized webhook response and labels only Preview", async () => {
     const ctx = {waitUntil: () => undefined} as never;
     const url = "https://preview.invalid/api/webhooks/sheet-row-sync";

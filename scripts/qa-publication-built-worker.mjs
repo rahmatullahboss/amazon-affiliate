@@ -71,9 +71,9 @@ function contract(doc){
 }
 try{
  run(["wrangler","d1","migrations","apply","dealsrky-db","--local","--persist-to",persist]);
- // Explicit local-only admission of the held pilot schema. Ordinary production
- // migrations must never see these two files until separate release approval.
- for(const file of ["0034_public_render_scope_revision.sql","0035_public_render_publication.sql","0037_public_render_scalable_queue.sql","0038_public_render_scan_checkpoint.sql"]){
+ // Explicit local-only admission of the complete held pilot schema. Ordinary production
+ // migrations must never see these files until separate release approval.
+ for(const file of ["0034_public_render_scope_revision.sql","0035_public_render_publication.sql","0037_public_render_scalable_queue.sql","0038_public_render_scan_checkpoint.sql","0039_public_render_enrolled_scope_optimization.sql"]){
   run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--file","pilot/publication/migrations/"+file]);
  }
  run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--file","test/support/catalog-browser-fixture.sql"]);

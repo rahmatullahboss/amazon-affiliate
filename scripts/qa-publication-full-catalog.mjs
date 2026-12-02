@@ -62,7 +62,7 @@ function contract(doc,market){
 }
 try{
  run(["wrangler","d1","migrations","apply","dealsrky-db","--local","--persist-to",persist]);
- for(const file of ["0034_public_render_scope_revision.sql","0035_public_render_publication.sql","0037_public_render_scalable_queue.sql","0038_public_render_scan_checkpoint.sql"])
+ for(const file of ["0034_public_render_scope_revision.sql","0035_public_render_publication.sql","0037_public_render_scalable_queue.sql","0038_public_render_scan_checkpoint.sql","0039_public_render_enrolled_scope_optimization.sql"])
   run(["wrangler","d1","execute","dealsrky-db","--local","--persist-to",persist,"--file","pilot/publication/migrations/"+file]);
  const review="Overview: "+("Synthetic buyer guidance about controls and safety limits. ".repeat(8))+"\n\nDetails: "+("Check retailer pricing, specifications and availability. ".repeat(8));
  const images=JSON.stringify(Array.from({length:8},(_,i)=>"https://example.invalid/scale-"+i+".webp"));

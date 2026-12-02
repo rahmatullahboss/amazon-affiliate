@@ -23,6 +23,18 @@ export function parseRouteMix(value) {
   return routes;
 }
 
+/** @param {number} index @param {number} productCount @param {number} [missEvery] @returns {string} */
+export function createMixedProductPath(index, productCount, missEvery = 0) {
+  if (!Number.isInteger(index) || index < 0 || !Number.isInteger(productCount) || productCount < 1 || productCount > 100 ||
+      !Number.isInteger(missEvery) || missEvery < 0 || missEvery === 1) {
+    throw new Error("Invalid mixed product sequence");
+  }
+  const path = `/deals/P${String(index % productCount + 1).padStart(9, "0")}`;
+  // P-ASINs in the deterministic Preview fixture are US-only. UK remains a
+  // valid eligible URL but has no enrolled snapshot, so it is a genuine MISS.
+  return missEvery && (index + 1) % missEvery === 0 ? path + "?market=UK" : path;
+}
+
 /** @typedef {{ method?: string, headers?: Record<string, string>, body?: string }} PreviewRequestInit */
 /** @typedef {{ url: string, init: PreviewRequestInit }} PreviewRouteRequest */
 
@@ -89,8 +101,8 @@ export function createRouteRequest(route, baseUrl, sequence, webhookSecret, mode
 }
 
 /** @typedef {{
- * rowNumber: number, asin: string, marketplace: "US", trackingTag: "qa-fixture-us-20",
- * previousResolvedTrackingTag: "qa-fixture-us-20", previousAgentSlug: "qa-catalog-agent",
+ * rowNumber: number, asin: string, marketplace: "CA", trackingTag: "qa-fixture-ca-20",
+ * previousResolvedTrackingTag: "qa-fixture-ca-20", previousAgentSlug: "qa-catalog-agent",
  * customTitle: "", forceUpdateExisting: false
  * }} PreviewWebhookRow
  */
@@ -100,9 +112,9 @@ export function buildWebhookRows(count = 25) {
   return Array.from({ length: count }, (_, index) => ({
     rowNumber: index + 2,
     asin: `BQA${String(index + 1).padStart(7, "0")}`,
-    marketplace: "US",
-    trackingTag: "qa-fixture-us-20",
-    previousResolvedTrackingTag: "qa-fixture-us-20",
+    marketplace: "CA",
+    trackingTag: "qa-fixture-ca-20",
+    previousResolvedTrackingTag: "qa-fixture-ca-20",
     previousAgentSlug: "qa-catalog-agent",
     customTitle: "",
     forceUpdateExisting: false,
@@ -115,6 +127,17 @@ export function percentile(values, percent) {
   const sorted = [...values].sort((left, right) => left - right);
   const rank = Math.max(1, Math.ceil((percent / 100) * sorted.length));
   return sorted[Math.min(sorted.length - 1, rank - 1)];
+}
+
+/** @param {string} hostname @param {string} deploymentId @param {boolean} stableOrigin */
+export function isAllowedPreviewTarget(hostname, deploymentId, stableOrigin) {
+  if (stableOrigin) {
+    return new Set([
+      "cpu-20261201-r3-dealsrky-bridge.rahmatullahzisan.workers.dev",
+      "cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev",
+    ]).has(hostname);
+  }
+  return hostname === `${deploymentId.slice(0, 8)}-dealsrky-bridge.rahmatullahzisan.workers.dev`;
 }
 
 /** @param {number[]} values */

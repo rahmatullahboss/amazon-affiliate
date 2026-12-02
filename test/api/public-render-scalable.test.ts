@@ -21,15 +21,16 @@ describe("native scalable publication",()=>{
       (220002,'H000000002','Inactive','/favicon.svg','US','active',0,0),
       (220003,'H000000003','Pending','/favicon.svg','US','pending',1,0)`).run();
     const now=Date.now();
-    let scans=0,total=0;
+    let scans=0,total=0,enrolled=0;
     for(let i=0;i<20;i++){
       const result=await syncPublicationCatalogBatch(db,now);
       expect(result.scanned).toBeLessThanOrEqual(512);
-      scans++;total+=result.scanned;
+      scans++;total+=result.scanned;enrolled+=result.enrolled;
       if(result.wrapped)break;
     }
     const count=await db.prepare("SELECT COUNT(*) AS n FROM public_render_publication WHERE path LIKE '/deals/S%'").first<{n:number}>();
     expect(count?.n).toBe(9488);
+    expect(enrolled).toBe(count?.n);
     expect((await db.prepare("SELECT COUNT(*) AS n FROM public_render_publication WHERE path LIKE '/deals/H%'").first<{n:number}>())?.n).toBe(0);
     expect((await syncPublicationCatalogBatch(db,now)).scanned).toBe(0);
     const version="scale-qa";

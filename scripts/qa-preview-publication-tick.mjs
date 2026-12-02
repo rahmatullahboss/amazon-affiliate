@@ -1,9 +1,14 @@
 // Isolated scheduler acceptance. Never load or transmit credentials to Production.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { isAllowedPreviewTarget } from "../server/utils/preview-cpu-profile.mjs";
 const [origin, version, credentials, countArg, output] = process.argv.slice(2);
-const allowed = "https://cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev";
 const count = Number(countArg);
-if (origin !== allowed || !/^[a-f0-9-]{36}$/.test(version || "") ||
+let target;
+try { target = new URL(origin); } catch { throw new Error("Expected isolated Preview origin"); }
+if (target.protocol !== "https:" || target.username || target.password || target.port ||
+    target.pathname !== "/" || target.search || target.hash ||
+    !isAllowedPreviewTarget(target.hostname, "", true) ||
+    !/^[a-f0-9-]{36}$/.test(version || "") ||
     !Number.isInteger(count) || count < 1 || count > 20 || !credentials || !output) {
   throw new Error("Expected isolated Preview origin, exact version, credentials path, 1-20 ticks, output");
 }

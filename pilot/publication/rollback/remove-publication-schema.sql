@@ -5,6 +5,7 @@
 DROP TRIGGER IF EXISTS public_render_scope_products_insert;
 DROP TRIGGER IF EXISTS public_render_scope_products_update;
 DROP TRIGGER IF EXISTS public_render_scope_products_delete;
+DROP TRIGGER IF EXISTS public_render_scope_products_editorial_update;
 DROP TRIGGER IF EXISTS public_render_scope_agent_products_insert;
 DROP TRIGGER IF EXISTS public_render_scope_agent_products_update;
 DROP TRIGGER IF EXISTS public_render_scope_agent_products_delete;
@@ -17,6 +18,9 @@ DROP TRIGGER IF EXISTS public_render_scope_agents_delete;
 DROP TRIGGER IF EXISTS public_render_scope_social_links_settings_insert;
 DROP TRIGGER IF EXISTS public_render_scope_social_links_settings_update;
 DROP TRIGGER IF EXISTS public_render_scope_social_links_settings_delete;
+DROP TRIGGER IF EXISTS public_render_scope_publication_insert;
+DROP TRIGGER IF EXISTS public_render_publication_seed_scope_insert;
+DROP TRIGGER IF EXISTS public_render_publication_seed_scope_update;
 DROP TRIGGER IF EXISTS public_render_publication_cap;
 DROP TABLE IF EXISTS public_render_scheduler_state;
 DROP TABLE IF EXISTS public_render_publication;

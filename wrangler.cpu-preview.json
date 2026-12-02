@@ -47,7 +47,7 @@
   "vars": {
     "ENVIRONMENT": "preview",
     "SUPPORTED_MARKETPLACES": "US,CA,UK,DE,IT,FR,ES",
-    "PUBLIC_APP_URL": "",
+    "PUBLIC_APP_URL": "https://cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev",
     "DEFAULT_AMAZON_TAG": "qa-fixture-us-20",
     "DEFAULT_AMAZON_TAG_US": "qa-fixture-us-20",
     "DEFAULT_AMAZON_TAG_CA": "qa-fixture-ca-20",
@@ -67,6 +67,19 @@
     "LWA_CREATORS_SCOPE": "creatorsapi::read"
   },
   "previews": {
+    "observability": {
+      "enabled": true,
+      "logs": {
+        "enabled": true,
+        "invocation_logs": true,
+        "persist": true
+      },
+      "traces": {
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "persist": true
+      }
+    },
     "version_metadata": {
       "binding": "PUBLICATION_VERSION"
     },
@@ -96,7 +109,7 @@
     "vars": {
       "ENVIRONMENT": "preview",
       "SUPPORTED_MARKETPLACES": "US,CA,UK,DE,IT,FR,ES",
-      "PUBLIC_APP_URL": "",
+      "PUBLIC_APP_URL": "https://cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev",
       "DEFAULT_AMAZON_TAG": "qa-fixture-us-20",
       "DEFAULT_AMAZON_TAG_US": "qa-fixture-us-20",
       "DEFAULT_AMAZON_TAG_CA": "qa-fixture-ca-20",

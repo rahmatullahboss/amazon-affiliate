@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isAllowedPreviewTarget } from "../server/utils/preview-cpu-profile.mjs";
 
 const ACCOUNT_TAG = process.env.CLOUDFLARE_ACCOUNT_ID || "474078d5f990169d7dadf4e1df83214a";
 const SCRIPT_NAME = process.env.CLOUDFLARE_WORKER_NAME || "dealsrky-bridge";
@@ -212,9 +213,14 @@ async function main() {
       if (previewCohort) {
         let url;
         // Observability may expose only request.path rather than the full URL.
-        // The exact deployment ID is mandatory; relative paths are resolved
-        // only against the known isolated Preview, never a production origin.
-        try { url = new URL(rawPath, "https://cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev"); } catch { excludedProbe++; continue; }
+        // Resolve it only against an explicitly named isolated Preview origin.
+        const previewOrigin = process.env.EXPECTED_PREVIEW_ORIGIN || "https://cpu-20261130-dealsrky-bridge.rahmatullahzisan.workers.dev";
+        let previewBase;
+        try { previewBase = new URL(previewOrigin); } catch { throw new Error("Invalid isolated Preview origin"); }
+        if (previewBase.protocol !== "https:" || previewBase.username || previewBase.password || previewBase.port ||
+            previewBase.pathname !== "/" || previewBase.search || previewBase.hash ||
+            !isAllowedPreviewTarget(previewBase.hostname, "", true)) throw new Error("Preview cohort requires an isolated named Preview origin");
+        try { url = new URL(rawPath, previewBase.origin); } catch { excludedProbe++; continue; }
         // Invocation telemetry may use an internal routing origin. The exact
         // Preview version was checked above; do not infer it from the URL.
         if (route === "product") {

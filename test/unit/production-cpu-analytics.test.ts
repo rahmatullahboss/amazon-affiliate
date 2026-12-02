@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseObservationWindows, summarizeVersionRows } from "../../scripts/qa-production-cpu-analytics.mjs";
+import { buildAnalyticsQuery, parseObservationWindows, selectExactVersionRows, summarizeVersionRows } from "../../scripts/qa-production-cpu-analytics.mjs";
 
 describe("production CPU analytics", () => {
   it("accepts multiple sorted, non-overlapping observation windows", () => {
@@ -82,5 +82,28 @@ describe("production CPU analytics", () => {
       sum: { requests: 10, errors: 0 },
       quantiles: { cpuTimeP50: 9000, cpuTimeP95: null, cpuTimeP99: 30000 },
     }])).toThrow(/quantile/i);
+  });
+
+  it("filters Analytics rows to the exact deployed version and Preview slug", () => {
+    const rows = [
+      { dimensions: { scriptVersion: "candidate", previewSlug: "cpu-r3" }, sum: { requests: 250, errors: 0 }, quantiles: { cpuTimeP50: 8400, cpuTimeP95: 19000, cpuTimeP99: 32000 } },
+      { dimensions: { scriptVersion: "other", previewSlug: "cpu-r3" }, sum: { requests: 100, errors: 0 }, quantiles: { cpuTimeP50: 3000, cpuTimeP95: 5000, cpuTimeP99: 8000 } },
+      { dimensions: { scriptVersion: "candidate", previewSlug: "old-preview" }, sum: { requests: 75, errors: 0 }, quantiles: { cpuTimeP50: 2000, cpuTimeP95: 4000, cpuTimeP99: 6000 } },
+    ];
+    const selected = selectExactVersionRows(rows, "candidate", "cpu-r3");
+    expect(selected).toHaveLength(1);
+    expect(summarizeVersionRows(selected).aggregate?.p50Ms).toBe(8.4);
+    expect(selectExactVersionRows(rows, "candidate")).toHaveLength(2);
+    expect(selectExactVersionRows(rows, "missing")).toEqual([]);
+  });
+
+  it("filters both Production and Preview Analytics queries to the exact Worker version", () => {
+    const production = buildAnalyticsQuery(false);
+    expect(production).toMatch(/isPreview:\s*0/);
+    expect(production).toMatch(/scriptVersion:\s*\$expectedVersion/);
+    const preview = buildAnalyticsQuery(true);
+    expect(preview).toMatch(/isPreview:\s*1/);
+    expect(preview).toMatch(/previewSlug:\s*\$previewSlug/);
+    expect(preview).toMatch(/scriptVersion:\s*\$expectedVersion/);
   });
 });

@@ -16,16 +16,18 @@ export async function syncPublicationCatalogBatch(db:D1Database,now=Date.now()) 
     AND length(asin)=10 AND asin NOT GLOB '*[^A-Z0-9]*'`;
   const statements=[
     db.prepare(`INSERT OR IGNORE INTO public_render_publication(path,priority)
-      SELECT '/deals/'||asin,1 FROM products WHERE ${visible}`).bind(state.catalog_after,last),
+      SELECT '/deals/'||asin,1 FROM products WHERE ${visible} RETURNING path`).bind(state.catalog_after,last),
     db.prepare(`INSERT OR IGNORE INTO public_render_publication(path,priority)
       SELECT '/deals/'||asin||'?market='||marketplace,0 FROM products WHERE ${visible}
-      AND marketplace COLLATE BINARY IN ('US','CA','UK','DE','IT','FR','ES')`).bind(state.catalog_after,last),
+      AND marketplace COLLATE BINARY IN ('US','CA','UK','DE','IT','FR','ES') RETURNING path`).bind(state.catalog_after,last),
     db.prepare(`UPDATE public_render_scheduler_state SET catalog_after=?,catalog_next_at=?
       WHERE id=1 AND catalog_after=? AND catalog_next_at=?`)
       .bind(next,wrapped?now+CATALOG_RESCAN_MS:now,state.catalog_after,state.catalog_next_at),
   ];
   const [canonical,market]=await db.batch(statements);
-  return {scanned:results.length,enrolled:(canonical.meta.changes??0)+(market.meta.changes??0),wrapped};
+  // D1 meta.changes includes trigger side effects; RETURNING counts only
+  // publication rows inserted by these statements.
+  return {scanned:results.length,enrolled:(canonical.results?.length??0)+(market.results?.length??0),wrapped};
 }
 // One active tick at a time, with expiry for interruption/crash recovery.
 // A token-qualified release cannot clear a newer invocation's lease.

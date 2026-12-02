@@ -71,4 +71,16 @@ describe("indexed publication revision selection",()=>{
     await db.prepare("UPDATE products SET is_active=0 WHERE asin=?").bind(asin).run();
     expect(await readPublicationState(db,new Request(origin+paths[1]))).toBeNull();
   });
+  it("seeds revision scopes only when a public product path is enrolled",async()=>{
+    const db=env.DB,asin="N000000001",path="/deals/"+asin;
+    await db.prepare("INSERT INTO products(id,asin,title,image_url,marketplace,category,status,is_active,is_adult) VALUES(299001,?,'Before','/favicon.svg','US','Enrollment QA','active',1,0)").bind(asin).run();
+    expect(await db.prepare("SELECT revision FROM public_render_scope_revision WHERE kind='asin' AND scope_key=?").bind(asin).first()).toBeNull();
+    await db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path).run();
+    const scopes=await db.prepare("SELECT kind,scope_key FROM public_render_scope_revision WHERE (kind='asin' AND scope_key=?) OR (kind='category' AND scope_key='Enrollment QA') ORDER BY kind").bind(asin).all<{kind:string;scope_key:string}>();
+    expect(scopes.results).toEqual([{kind:"asin",scope_key:asin},{kind:"category",scope_key:"Enrollment QA"}]);
+    const request=new Request(origin+path),before=await readPublicationState(db,request);
+    await db.prepare("UPDATE products SET title='After' WHERE id=299001").run();
+    const after=await readPublicationState(db,request);
+    expect(after?.revision).not.toBe(before?.revision);
+  });
 });

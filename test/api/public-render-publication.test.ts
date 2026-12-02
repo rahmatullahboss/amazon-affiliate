@@ -224,4 +224,21 @@ describe("publication-first static product documents (native D1/R2)", () => {
     expect(await readPublishedProduct({...input,request:req(1)})).toBeUndefined();
     expect((await input.bucket.list()).objects).toHaveLength(0);
   });
+
+  it("keeps an existing snapshot valid when later market URLs enroll the same ASIN",async()=>{
+    const db=env.DB,bucket=env.PUBLICATION_SNAPSHOTS;
+    await db.prepare("DELETE FROM public_render_publication WHERE path LIKE '/deals/P%'").run();
+    await db.prepare("DELETE FROM products WHERE id BETWEEN 99101 AND 99200").run();
+    for(const object of (await bucket.list()).objects)await bucket.delete(object.key);
+    await db.prepare("INSERT INTO products(id,asin,title,image_url,marketplace,category,status,is_active,is_adult,created_at) VALUES (99101,'P000000001','US variant','/favicon.svg','US','Shared category','active',1,0,'2026-01-01'),(99102,'P000000001','CA variant','/favicon.svg','CA','Shared category','active',1,0,'2026-02-01')").run();
+    await db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path(1)).run();
+    const input=common(),render=async()=>html("Stable snapshot");
+    expect((await publishProductBatch({...input,render})).generated).toBe(1);
+    expect((await readPublishedProduct({...input,request:req(1)}))?.headers.get("X-Publication-Render")).toBe("HIT");
+    await db.prepare("INSERT INTO public_render_publication(path) VALUES(?),(?)").bind(path(1)+"?market=US",path(1)+"?market=CA").run();
+    expect((await readPublishedProduct({...input,request:req(1)}))?.headers.get("X-Publication-Render")).toBe("HIT");
+    await db.prepare("DELETE FROM public_render_publication WHERE path LIKE '/deals/P000000001%'").run();
+    await db.prepare("INSERT INTO public_render_publication(path) VALUES(?)").bind(path(1)).run();
+    expect(await readPublishedProduct({...input,request:req(1)})).toBeUndefined();
+  });
 });
