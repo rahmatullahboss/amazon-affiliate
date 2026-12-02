@@ -75,9 +75,11 @@ function memoizedOwnerLookup(
   const existing = cache.get(key);
   if (existing) return existing;
 
-  const pending = lookup().catch((error) => {
-    cache.delete(key);
-    throw error;
+  // Coalesce only concurrent lookups. Tracking rows can be replaced in
+  // place by a later sheet row, so a settled owner (including null) must
+  // never be reused after a mutation.
+  const pending: Promise<TrackingOwnerRow | null> = lookup().finally(() => {
+    if (cache.get(key) === pending) cache.delete(key);
   });
   cache.set(key, pending);
   return pending;
@@ -232,7 +234,7 @@ export async function syncAdminSheetRows(input: {
 
   const groups = Array.from(groupedRows.values());
   const resultsByIndex: AdminSheetSyncRowResult[] = new Array(input.rows.length);
-  // Reuse tracking-owner reads across rows in this one authenticated request.
+  // Coalesce in-flight owner lookups only; settled results are mutable.
   // Product-specific mappings remain independently resolved for every ASIN.
   const caches: AdminSheetSyncCaches = {
     previousOwnersByTag: new Map(),

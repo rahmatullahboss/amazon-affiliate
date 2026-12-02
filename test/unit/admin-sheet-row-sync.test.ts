@@ -536,13 +536,23 @@ describe("admin sheet row sync", () => {
           previousAgentSlug: "duplicate-owner",
           customTitle: null,
         },
+        {
+          rowNumber: 22,
+          asin: "B0DUPSEQ01",
+          marketplace: "US",
+          trackingTag: "duplicate-first-20",
+          previousResolvedTrackingTag: "duplicate-old-20",
+          previousAgentSlug: "duplicate-owner",
+          customTitle: null,
+        },
       ],
     });
 
-    expect(result.results.map((item) => item.rowNumber)).toEqual([20, 21]);
+    expect(result.results.map((item) => item.rowNumber)).toEqual([20, 21, 22]);
     expect(result.results.map((item) => item.resolvedTrackingTag)).toEqual([
       "duplicate-first-20",
       "duplicate-second-20",
+      "duplicate-first-20",
     ]);
 
     const tracking = await env.DB.prepare(
@@ -550,7 +560,7 @@ describe("admin sheet row sync", () => {
        FROM tracking_ids
        WHERE agent_id = 505 AND marketplace = 'US' AND is_active = 1`
     ).first<{ id: number; tag: string }>();
-    expect(tracking).toEqual({ id: 5008, tag: "duplicate-second-20" });
+    expect(tracking).toEqual({ id: 5008, tag: "duplicate-first-20" });
 
     const mapping = await env.DB.prepare(
       `SELECT tracking_id
